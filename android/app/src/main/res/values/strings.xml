@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FinTrack</string>
+    <string name="widget_name">FinTrack Quick Log</string>
+    <string name="widget_description">Quickly log an expense, income, or transfer from your home screen.</string>
+    <string name="widget_expense">Add Expense</string>
+    <string name="widget_income">Add Income</string>
+    <string name="widget_transfer">Transfer</string>
+</resources>

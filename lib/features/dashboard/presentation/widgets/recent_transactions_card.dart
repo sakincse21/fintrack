@@ -102,11 +102,9 @@ class RecentTransactionsCard extends ConsumerWidget {
                 final isIncome = tx.type == 'income';
                 final isTransfer = tx.type == 'transfer';
 
-                final amountColor = isIncome
-                    ? AppColors.income
-                    : isTransfer
-                        ? AppColors.transfer
-                        : (isDark ? AppColors.darkTextPrimary : AppColors.lightTextPrimary);
+                final typeColor = AppColors.transactionTypeColor(tx.type);
+                final typeTint = AppColors.transactionTypeTint(tx.type, isDark: isDark);
+                final amountColor = typeColor;
 
                 return Dismissible(
                   key: ValueKey('dash_tx_${tx.id}'),
@@ -158,17 +156,20 @@ class RecentTransactionsCard extends ConsumerWidget {
                           builder: (ctx) => TransactionDetailDialog(item: item),
                         );
                       },
-                      leading: SizedBox(
-                        width: 36,
-                        height: 36,
-                        child: Center(
-                          child: Icon(
-                            isTransfer
-                                ? Icons.swap_horiz_rounded
-                                : IconHelper.getIcon(cat?.icon ?? (isIncome ? 'attach_money' : 'receipt_long')),
-                            color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,
-                            size: 22,
-                          ),
+                      leading: Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: typeTint,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          isTransfer
+                              ? Icons.swap_horiz_rounded
+                              : IconHelper.getIcon(cat?.icon ?? (isIncome ? 'attach_money' : 'receipt_long')),
+                          color: typeColor,
+                          size: 20,
                         ),
                       ),
                       title: Text(

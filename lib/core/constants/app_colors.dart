@@ -34,6 +34,26 @@ class AppColors {
   static const Color transferLight = Color(0xFF60A5FA);
   static const Color transferTint = Color(0xFFEFF6FF);
 
+  // Transaction Type Styling (Minimal & Semantic)
+  static Color transactionTypeColor(String type) {
+    switch (type.toLowerCase()) {
+      case 'income':
+        return income;
+      case 'transfer':
+        return transfer;
+      case 'dues':
+        return warning;
+      case 'expense':
+      default:
+        return expense;
+    }
+  }
+
+  static Color transactionTypeTint(String type, {required bool isDark}) {
+    final base = transactionTypeColor(type);
+    return base.withValues(alpha: isDark ? 0.16 : 0.10);
+  }
+
   // Budget & Warning States
   static const Color budgetNormal = income;
   static const Color budgetWarning = warning;

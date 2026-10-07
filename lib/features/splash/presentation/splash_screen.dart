@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../../core/constants/app_colors.dart';
+import '../../../core/services/widget_launch_service.dart';
 
 class SplashScreen extends StatefulWidget {
   final bool autoNavigate;
@@ -55,9 +56,21 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
 
     // Navigate to dashboard after animation + brief pause if autoNavigate is enabled
     if (widget.autoNavigate) {
-      _navTimer = Timer(const Duration(milliseconds: 1800), () {
+      final hasPendingWidgetLaunch = WidgetLaunchService.pendingType != null;
+      final duration = hasPendingWidgetLaunch
+          ? const Duration(milliseconds: 300)
+          : const Duration(milliseconds: 1800);
+
+      _navTimer = Timer(duration, () {
         if (mounted) {
+          WidgetLaunchService.markAppReady();
+          final pendingType = WidgetLaunchService.consumePendingType();
           context.go('/');
+          if (pendingType != null) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              WidgetLaunchService.openQuickAdd(pendingType);
+            });
+          }
         }
       });
     }

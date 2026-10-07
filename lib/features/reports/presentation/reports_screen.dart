@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -327,7 +328,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                           label: 'Transfer',
                           isSelected: filter.selectedType == 'transfer',
                           onTap: () => filterNotifier.setType(filter.selectedType == 'transfer' ? 'all' : 'transfer'),
-                          color: AppColors.primary,
+                          color: AppColors.transfer,
                         ),
                         const SizedBox(width: 8),
                         _buildMultiFilterPill(
@@ -607,11 +608,19 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     _buildVittaBarChart(report, currency.symbol, isDark, filter),
                     const SizedBox(height: 18),
 
-                    // 3. Category Breakdown Cards (with transaction counts)
+                    // 3. Cash Flow Trend Line Chart (Income vs Expense Curves)
+                    _buildCashFlowLineChart(report, currency.symbol, isDark),
+                    const SizedBox(height: 18),
+
+                    // 4. Day of Week Spending Pattern Bar Chart
+                    _buildDayOfWeekBarChart(report, currency.symbol, isDark),
+                    const SizedBox(height: 18),
+
+                    // 5. Category Breakdown Cards (with transaction counts)
                     _buildVittaCategoryList(report, currency.symbol, isDark),
                     const SizedBox(height: 18),
 
-                    // 4. Cashflow Summary Card
+                    // 6. Cashflow Summary Card
                     _buildSummaryCard(report, currency.symbol, isDark, filter),
                     const SizedBox(height: 18),
 
@@ -1036,13 +1045,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
     final isIncomeOnly = filter.selectedType == 'income';
     final isTransferOnly = filter.selectedType == 'transfer';
-    final maxVal = trends.fold<int>(1, (max, t) {
+    final maxVal = trends.fold<int>(0, (max, t) {
       final amt = isIncomeOnly ? t.incomeCents : (isTransferOnly ? t.transferCents : t.expenseCents);
       return amt > max ? amt : max;
     });
 
     final title = isIncomeOnly ? 'Income Trend' : (isTransferOnly ? 'Transfer Trend' : 'Spending Trend');
     final primaryBarColor = isIncomeOnly ? AppColors.income : (isTransferOnly ? AppColors.primary : AppColors.primary);
+    final double maxY = maxVal > 0 ? math.max((maxVal / 100.0) * 1.25, 10.0) : 100.0;
 
     return Container(
       padding: const EdgeInsets.all(22),
@@ -1087,85 +1097,317 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           ),
           const SizedBox(height: 22),
 
-          SizedBox(
-            height: 150,
-            child: RepaintBoundary(
-              child: BarChart(
-                BarChartData(
-                  alignment: BarChartAlignment.spaceAround,
-                  maxY: (maxVal / 100.0) * 1.2,
-                  barTouchData: BarTouchData(
-                    touchTooltipData: BarTouchTooltipData(
-                      getTooltipColor: (_) => isDark ? AppColors.darkSurfaceElevated : Colors.black87,
-                      getTooltipItem: (group, groupIndex, rod, rodIndex) {
-                        final item = trends[groupIndex];
-                        final monthName = DateFormat('MMM').format(item.monthDate);
+          if (maxVal == 0)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 28),
+              child: Center(
+                child: Column(
+                  children: [
+                    Icon(Icons.bar_chart_rounded, size: 44, color: Colors.grey.withValues(alpha: 0.3)),
+                    const SizedBox(height: 10),
+                    Text(
+                      'No ${isIncomeOnly ? 'income' : (isTransferOnly ? 'transfer' : 'spending')} records yet',
+                      style: TextStyle(
+                        color: isDark ? AppColors.darkTextMuted : AppColors.lightTextMuted,
+                        fontSize: 14,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else
+            SizedBox(
+              height: 150,
+              child: RepaintBoundary(
+                child: ClipRect(
+                  child: BarChart(
+                    BarChartData(
+                      alignment: BarChartAlignment.spaceAround,
+                      maxY: maxY,
+                      barTouchData: BarTouchData(
+                        touchTooltipData: BarTouchTooltipData(
+                          getTooltipColor: (_) => isDark ? AppColors.darkSurfaceElevated : Colors.black87,
+                          getTooltipItem: (group, groupIndex, rod, rodIndex) {
+                            final item = trends[groupIndex];
+                            final monthName = DateFormat('MMM').format(item.monthDate);
+                            final amtVal = isIncomeOnly ? item.incomeCents : (isTransferOnly ? item.transferCents : item.expenseCents);
+                            final amt = CurrencyFormatter.formatCents(amtVal, symbol: symbol);
+                            return BarTooltipItem(
+                              '$monthName\n$amt',
+                              const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                            );
+                          },
+                        ),
+                      ),
+                      titlesData: FlTitlesData(
+                        show: true,
+                        topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                        rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                        leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                        bottomTitles: AxisTitles(
+                          sideTitles: SideTitles(
+                            showTitles: true,
+                            reservedSize: 26,
+                            getTitlesWidget: (val, meta) {
+                              final idx = val.toInt();
+                              if (idx >= 0 && idx < trends.length) {
+                                final item = trends[idx];
+                                final isCurrent = idx == trends.length - 1;
+                                return Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: Text(
+                                    DateFormat('MMM').format(item.monthDate),
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: isCurrent ? FontWeight.w800 : FontWeight.w600,
+                                      color: isCurrent
+                                          ? primaryBarColor
+                                          : (isDark ? AppColors.darkTextMuted : AppColors.lightTextMuted),
+                                    ),
+                                  ),
+                                );
+                              }
+                              return const SizedBox.shrink();
+                            },
+                          ),
+                        ),
+                      ),
+                      gridData: const FlGridData(show: false),
+                      borderData: FlBorderData(show: false),
+                      barGroups: trends.asMap().entries.map((e) {
+                        final idx = e.key;
+                        final item = e.value;
+                        final isLatest = idx == trends.length - 1;
                         final amtVal = isIncomeOnly ? item.incomeCents : (isTransferOnly ? item.transferCents : item.expenseCents);
-                        final amt = CurrencyFormatter.formatCents(amtVal, symbol: symbol);
-                        return BarTooltipItem(
-                          '$monthName\n$amt',
-                          const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+
+                        return BarChartGroupData(
+                          x: idx,
+                          barRods: [
+                            BarChartRodData(
+                              toY: (amtVal / 100.0).clamp(0.0, maxY),
+                              color: isLatest
+                                  ? primaryBarColor
+                                  : isDark
+                                      ? const Color(0xFF38322D)
+                                      : const Color(0xFFEBE2D5),
+                              width: 24,
+                              borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+                            ),
+                          ],
                         );
-                      },
+                      }).toList(),
                     ),
                   ),
-                  titlesData: FlTitlesData(
-                    show: true,
-                    topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-                    rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-                    leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-                    bottomTitles: AxisTitles(
-                      sideTitles: SideTitles(
-                        showTitles: true,
-                        reservedSize: 26,
-                        getTitlesWidget: (val, meta) {
-                          final idx = val.toInt();
-                          if (idx >= 0 && idx < trends.length) {
-                            final item = trends[idx];
-                            final isCurrent = idx == trends.length - 1;
-                            return Padding(
-                              padding: const EdgeInsets.only(top: 6),
-                              child: Text(
-                                DateFormat('MMM').format(item.monthDate),
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: isCurrent ? FontWeight.w800 : FontWeight.w600,
-                                  color: isCurrent
-                                      ? primaryBarColor
-                                      : (isDark ? AppColors.darkTextMuted : AppColors.lightTextMuted),
-                                ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  // 3. Cash Flow Dynamics Line Chart (Income vs Expense Curves)
+  Widget _buildCashFlowLineChart(FullAnalyticsReport report, String symbol, bool isDark) {
+    final trends = report.monthlyTrends;
+    if (trends.length < 2) return const SizedBox.shrink();
+
+    final totalFlow = trends.fold<int>(0, (sum, t) => sum + t.incomeCents + t.expenseCents);
+    if (totalFlow == 0) return const SizedBox.shrink();
+
+    int maxCents = 0;
+    for (final t in trends) {
+      if (t.incomeCents > maxCents) maxCents = t.incomeCents;
+      if (t.expenseCents > maxCents) maxCents = t.expenseCents;
+    }
+    final double maxY = maxCents > 0 ? math.max((maxCents / 100.0) * 1.25, 10.0) : 100.0;
+
+    final incomeSpots = <FlSpot>[];
+    final expenseSpots = <FlSpot>[];
+
+    for (int i = 0; i < trends.length; i++) {
+      incomeSpots.add(FlSpot(i.toDouble(), (trends[i].incomeCents / 100.0).clamp(0.0, maxY)));
+      expenseSpots.add(FlSpot(i.toDouble(), (trends[i].expenseCents / 100.0).clamp(0.0, maxY)));
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        color: isDark ? AppColors.darkSurface : AppColors.lightSurface,
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(
+          color: isDark ? AppColors.darkBorder : AppColors.lightBorder,
+          width: 1.0,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.03),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Cash Flow Trend',
+                style: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 17.5,
+                  letterSpacing: -0.3,
+                ),
+              ),
+              Row(
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: const BoxDecoration(
+                          color: AppColors.income,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        'Income',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(width: 12),
+                  Row(
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: const BoxDecoration(
+                          color: AppColors.expense,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        'Expense',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          SizedBox(
+            height: 160,
+            child: RepaintBoundary(
+              child: ClipRect(
+                child: LineChart(
+                  LineChartData(
+                    minX: 0,
+                    maxX: (trends.length - 1).toDouble(),
+                    minY: 0,
+                    maxY: maxY,
+                    lineTouchData: LineTouchData(
+                      touchTooltipData: LineTouchTooltipData(
+                        getTooltipColor: (_) => isDark ? AppColors.darkSurfaceElevated : Colors.black87,
+                        getTooltipItems: (touchedSpots) {
+                          return touchedSpots.map((spot) {
+                            final isIncomeLine = spot.barIndex == 0;
+                            final monthIdx = spot.x.toInt();
+                            final monthName = monthIdx >= 0 && monthIdx < trends.length
+                                ? DateFormat('MMM').format(trends[monthIdx].monthDate)
+                                : '';
+                            final label = isIncomeLine ? 'Income' : 'Expense';
+                            final val = CurrencyFormatter.formatCents(
+                              (spot.y * 100).toInt(),
+                              symbol: symbol,
+                            );
+                            return LineTooltipItem(
+                              '$monthName $label\n$val',
+                              TextStyle(
+                                color: isIncomeLine ? AppColors.incomeLight : AppColors.expenseLight,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
                               ),
                             );
-                          }
-                          return const SizedBox.shrink();
+                          }).toList();
                         },
                       ),
                     ),
-                  ),
-                  gridData: const FlGridData(show: false),
-                  borderData: FlBorderData(show: false),
-                  barGroups: trends.asMap().entries.map((e) {
-                    final idx = e.key;
-                    final item = e.value;
-                    final isLatest = idx == trends.length - 1;
-                    final amtVal = isIncomeOnly ? item.incomeCents : (isTransferOnly ? item.transferCents : item.expenseCents);
-
-                    return BarChartGroupData(
-                      x: idx,
-                      barRods: [
-                        BarChartRodData(
-                          toY: (amtVal / 100.0).clamp(0.1, double.infinity),
-                          color: isLatest
-                              ? primaryBarColor
-                              : isDark
-                                  ? const Color(0xFF38322D)
-                                  : const Color(0xFFEBE2D5),
-                          width: 24,
-                          borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+                    gridData: const FlGridData(show: false),
+                    borderData: FlBorderData(show: false),
+                    titlesData: FlTitlesData(
+                      show: true,
+                      topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                      rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                      leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                      bottomTitles: AxisTitles(
+                        sideTitles: SideTitles(
+                          showTitles: true,
+                          reservedSize: 26,
+                          getTitlesWidget: (val, meta) {
+                            final idx = val.toInt();
+                            if (idx >= 0 && idx < trends.length) {
+                              return Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Text(
+                                  DateFormat('MMM').format(trends[idx].monthDate),
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: isDark ? AppColors.darkTextMuted : AppColors.lightTextMuted,
+                                  ),
+                                ),
+                              );
+                            }
+                            return const SizedBox.shrink();
+                          },
                         ),
-                      ],
-                    );
-                  }).toList(),
+                      ),
+                    ),
+                    lineBarsData: [
+                      // Income Line
+                      LineChartBarData(
+                        spots: incomeSpots,
+                        isCurved: true,
+                        color: AppColors.income,
+                        barWidth: 2.8,
+                        isStrokeCapRound: true,
+                        dotData: const FlDotData(show: true),
+                        belowBarData: BarAreaData(
+                          show: true,
+                          color: AppColors.income.withValues(alpha: isDark ? 0.12 : 0.06),
+                        ),
+                      ),
+                      // Expense Line
+                      LineChartBarData(
+                        spots: expenseSpots,
+                        isCurved: true,
+                        color: AppColors.expense,
+                        barWidth: 2.8,
+                        isStrokeCapRound: true,
+                        dotData: const FlDotData(show: true),
+                        belowBarData: BarAreaData(
+                          show: true,
+                          color: AppColors.expense.withValues(alpha: isDark ? 0.12 : 0.06),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1175,7 +1417,141 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     );
   }
 
-  // 3. VittaFinance Category Breakdown Cards
+  // 4. Day of the Week Spending Pattern Bar Chart
+  Widget _buildDayOfWeekBarChart(FullAnalyticsReport report, String symbol, bool isDark) {
+    final days = report.dayOfWeekSpends;
+    if (days.isEmpty) return const SizedBox.shrink();
+
+    final totalSpent = days.fold<int>(0, (sum, d) => sum + d.totalCents);
+    if (totalSpent == 0) return const SizedBox.shrink();
+
+    final maxVal = days.fold<int>(0, (max, d) => d.totalCents > max ? d.totalCents : max);
+    final double maxY = maxVal > 0 ? math.max((maxVal / 100.0) * 1.25, 10.0) : 100.0;
+
+    return Container(
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        color: isDark ? AppColors.darkSurface : AppColors.lightSurface,
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(
+          color: isDark ? AppColors.darkBorder : AppColors.lightBorder,
+          width: 1.0,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.2 : 0.03),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Weekly Pattern',
+                style: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 17.5,
+                  letterSpacing: -0.3,
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: isDark ? AppColors.darkSurfaceElevated : AppColors.lightSurfaceElevated,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Text('By Day', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          SizedBox(
+            height: 140,
+            child: RepaintBoundary(
+              child: ClipRect(
+                child: BarChart(
+                  BarChartData(
+                    alignment: BarChartAlignment.spaceAround,
+                    maxY: maxY,
+                    barTouchData: BarTouchData(
+                      touchTooltipData: BarTouchTooltipData(
+                        getTooltipColor: (_) => isDark ? AppColors.darkSurfaceElevated : Colors.black87,
+                        getTooltipItem: (group, groupIndex, rod, rodIndex) {
+                          final item = days[groupIndex];
+                          final amt = CurrencyFormatter.formatCents(item.totalCents, symbol: symbol);
+                          return BarTooltipItem(
+                            '${item.dayName}\n$amt',
+                            const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                          );
+                        },
+                      ),
+                    ),
+                    gridData: const FlGridData(show: false),
+                    borderData: FlBorderData(show: false),
+                    titlesData: FlTitlesData(
+                      show: true,
+                      topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                      rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                      leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                      bottomTitles: AxisTitles(
+                        sideTitles: SideTitles(
+                          showTitles: true,
+                          reservedSize: 24,
+                          getTitlesWidget: (val, meta) {
+                            final idx = val.toInt();
+                            if (idx >= 0 && idx < days.length) {
+                              return Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Text(
+                                  days[idx].dayName.substring(0, 3),
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: isDark ? AppColors.darkTextMuted : AppColors.lightTextMuted,
+                                  ),
+                                ),
+                              );
+                            }
+                            return const SizedBox.shrink();
+                          },
+                        ),
+                      ),
+                    ),
+                    barGroups: days.asMap().entries.map((e) {
+                      final idx = e.key;
+                      final item = e.value;
+                      final isPeak = item.totalCents == maxVal && maxVal > 0;
+
+                      return BarChartGroupData(
+                        x: idx,
+                        barRods: [
+                          BarChartRodData(
+                            toY: (item.totalCents / 100.0).clamp(0.0, maxY),
+                            color: isPeak
+                                ? AppColors.primary
+                                : (isDark ? const Color(0xFF38322D) : const Color(0xFFEBE2D5)),
+                            width: 20,
+                            borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
+                          ),
+                        ],
+                      );
+                    }).toList(),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // 5. VittaFinance Category Breakdown Cards
   Widget _buildVittaCategoryList(FullAnalyticsReport report, String symbol, bool isDark) {
     final list = report.categoryBreakdowns;
     if (list.isEmpty) return const SizedBox.shrink();

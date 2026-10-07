@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/constants/app_constants.dart';
 import 'core/providers/database_provider.dart';
 import 'core/router/app_router.dart';
+import 'core/services/widget_launch_service.dart';
 import 'core/theme/app_theme.dart';
 import 'features/settings/providers/settings_provider.dart';
 
@@ -34,6 +35,13 @@ void main() async {
     await container.read(recurringEngineProvider).processDueRecurringTransactions();
   } catch (e) {
     debugPrint('Recurring engine startup check error: $e');
+  }
+
+  // Initialize home screen widget launch handling
+  try {
+    await WidgetLaunchService.init();
+  } catch (e) {
+    debugPrint('Widget launch service init error: $e');
   }
 
   runApp(

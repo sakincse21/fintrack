@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_constants.dart';
@@ -54,24 +56,40 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
       return;
     }
 
-    final csvItems = items.map((i) {
-      final tx = i.transaction;
-      return CsvExportData(
-        date: AppDateUtils.formatFullDate(tx.date),
-        account: i.account.name,
-        category: i.category?.name ?? (tx.type == 'transfer' ? 'Transfer' : 'Expense'),
-        type: tx.type,
-        amount: tx.amountCents / 100.0,
-        note: tx.note,
-        tags: tx.tagIds,
-      );
-    }).toList();
+    try {
+      final csvItems = items.map((i) {
+        final tx = i.transaction;
+        return CsvExportData(
+          date: AppDateUtils.formatFullDate(tx.date),
+          account: i.account.name,
+          category: i.category?.name ?? (tx.type == 'transfer' ? 'Transfer' : 'Expense'),
+          type: tx.type,
+          amount: tx.amountCents / 100.0,
+          fee: tx.feeCents / 100.0,
+          note: tx.note,
+          tags: tx.tagIds,
+        );
+      }).toList();
 
-    final csvString = CsvJsonExporter.transactionsToCsv(csvItems);
-    await Share.share(
-      csvString,
-      subject: 'FinTrack_Transactions_${DateTime.now().millisecondsSinceEpoch}.csv',
-    );
+      final csvString = CsvJsonExporter.transactionsToCsv(csvItems);
+      final tempDir = await getTemporaryDirectory();
+      final dateStr = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
+      final fileName = 'fintrack_transactions_$dateStr.csv';
+      final file = File('${tempDir.path}/$fileName');
+      await file.writeAsString(csvString);
+
+      await Share.shareXFiles(
+        [XFile(file.path, mimeType: 'text/csv', name: fileName)],
+        subject: fileName,
+        text: 'FinTrack Transactions Export ($fileName)',
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error exporting transactions: $e')),
+        );
+      }
+    }
   }
 
   @override
@@ -841,11 +859,9 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
     final isTransfer = tx.type == 'transfer';
     final isRepeating = tx.isRecurring || tx.recurringId != null;
 
-    final amountColor = isIncome
-        ? AppColors.income
-        : isTransfer
-            ? AppColors.transfer
-            : (isDark ? AppColors.darkTextPrimary : AppColors.lightTextPrimary);
+    final typeColor = AppColors.transactionTypeColor(tx.type);
+    final typeTint = AppColors.transactionTypeTint(tx.type, isDark: isDark);
+    final amountColor = typeColor;
 
     final db = ref.read(databaseProvider);
 
@@ -894,19 +910,22 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             child: Row(
               children: [
-                // Unboxed Slim Material Icon
-                SizedBox(
-                  width: 36,
-                  height: 36,
-                  child: Center(
-                    child: Icon(
-                      isTransfer
-                          ? Icons.swap_horiz_rounded
-                          : IconHelper.getIcon(cat?.icon ??
-                              (isIncome ? 'attach_money' : 'receipt_long')),
-                      color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,
-                      size: 22,
-                    ),
+                // Light & minimal transaction-type tinted icon tile
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: typeTint,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    isTransfer
+                        ? Icons.swap_horiz_rounded
+                        : IconHelper.getIcon(cat?.icon ??
+                            (isIncome ? 'attach_money' : 'receipt_long')),
+                    color: typeColor,
+                    size: 20,
                   ),
                 ),
                 const SizedBox(width: 14),

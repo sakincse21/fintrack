@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Widget Dark Mode (Obsidian) Colors -->
+    <color name="widget_bg">#18181B</color>
+    <color name="widget_border">#27272A</color>
+    <color name="widget_title">#F4F4F5</color>
+    <color name="widget_subtitle">#A1A1AA</color>
+
+    <!-- Expense: Terracotta Coral with dark tint -->
+    <color name="widget_expense_icon">#FF6E4A</color>
+    <color name="widget_expense_bg">#2A1612</color>
+    <color name="widget_expense_border">#4A231B</color>
+
+    <!-- Income: Mint Green with dark tint -->
+    <color name="widget_income_icon">#38D685</color>
+    <color name="widget_income_bg">#10261A</color>
+    <color name="widget_income_border">#1A402B</color>
+
+    <!-- Transfer: Cobalt Blue with dark tint -->
+    <color name="widget_transfer_icon">#60A5FA</color>
+    <color name="widget_transfer_bg">#122038</color>
+    <color name="widget_transfer_border">#1D355C</color>
+</resources>

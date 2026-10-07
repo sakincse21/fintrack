@@ -1,4 +1,5 @@
 import 'package:drift/drift.dart' as drift;
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -364,6 +365,12 @@ class AccountsScreen extends ConsumerWidget {
               ),
               const SizedBox(height: 16),
 
+              // Asset Allocation Donut Chart (fl_chart)
+              _AssetAllocationDonutCard(
+                accounts: assetAccounts,
+                symbol: currency.symbol,
+              ),
+
               // Transfer Button
               OutlinedButton.icon(
                 onPressed: () => _showTransferDialog(context, ref, summary.accountsWithBalance),
@@ -454,5 +461,206 @@ class AccountsScreen extends ConsumerWidget {
         ),
       ),
     );
+  }
+}
+
+class _AssetAllocationDonutCard extends StatefulWidget {
+  final List<AccountWithBalance> accounts;
+  final String symbol;
+
+  const _AssetAllocationDonutCard({
+    required this.accounts,
+    required this.symbol,
+  });
+
+  @override
+  State<_AssetAllocationDonutCard> createState() => _AssetAllocationDonutCardState();
+}
+
+class _AssetAllocationDonutCardState extends State<_AssetAllocationDonutCard> {
+  int _touchedIndex = -1;
+
+  static const List<Color> _palette = [
+    AppColors.primary,
+    Color(0xFF6366F1), // Indigo
+    Color(0xFF0EA5E9), // Sky
+    Color(0xFF10B981), // Emerald
+    Color(0xFFF59E0B), // Amber
+    Color(0xFFEC4899), // Pink
+    Color(0xFF8B5CF6), // Purple
+    Color(0xFF14B8A6), // Teal
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    // Filter to only accounts with positive balance
+    final positiveAccounts = widget.accounts.where((a) => a.balanceCents > 0).toList();
+    if (positiveAccounts.length < 2) return const SizedBox.shrink();
+
+    final totalAssetsCents = positiveAccounts.fold<int>(0, (sum, a) => sum + a.balanceCents);
+    if (totalAssetsCents <= 0) return const SizedBox.shrink();
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: isDark ? AppColors.darkSurface : AppColors.lightSurface,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: isDark ? AppColors.darkBorder : AppColors.lightBorder,
+          width: 1.0,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Asset Allocation',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: isDark ? AppColors.darkSurfaceElevated : AppColors.lightSurfaceElevated,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '${positiveAccounts.length} Accounts',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              SizedBox(
+                height: 130,
+                width: 130,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    RepaintBoundary(
+                      child: PieChart(
+                        PieChartData(
+                          pieTouchData: PieTouchData(
+                            touchCallback: (FlTouchEvent event, pieTouchResponse) {
+                              setState(() {
+                                if (!event.isInterestedForInteractions ||
+                                    pieTouchResponse == null ||
+                                    pieTouchResponse.touchedSection == null) {
+                                  _touchedIndex = -1;
+                                  return;
+                                }
+                                _touchedIndex = pieTouchResponse.touchedSection!.touchedSectionIndex;
+                              });
+                            },
+                          ),
+                          borderData: FlBorderData(show: false),
+                          sectionsSpace: 2.5,
+                          centerSpaceRadius: 38,
+                          sections: _buildSections(positiveAccounts, totalAssetsCents),
+                        ),
+                      ),
+                    ),
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Assets',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: isDark ? AppColors.darkTextMuted : AppColors.lightTextMuted,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        Text(
+                          CurrencyFormatter.formatCompact(totalAssetsCents, symbol: widget.symbol),
+                          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 18),
+              Expanded(
+                child: Column(
+                  children: positiveAccounts.take(5).toList().asMap().entries.map((entry) {
+                    final index = entry.key;
+                    final item = entry.value;
+                    final color = _palette[index % _palette.length];
+                    final pct = (item.balanceCents / totalAssetsCents) * 100.0;
+                    final isTouched = index == _touchedIndex;
+
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 9,
+                            height: 9,
+                            decoration: BoxDecoration(
+                              color: color,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              item.account.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: isTouched ? FontWeight.w800 : FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            '${pct.toStringAsFixed(0)}%',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<PieChartSectionData> _buildSections(List<AccountWithBalance> accounts, int total) {
+    return accounts.asMap().entries.map((entry) {
+      final idx = entry.key;
+      final acc = entry.value;
+      final isTouched = idx == _touchedIndex;
+      final radius = isTouched ? 22.0 : 16.0;
+      final color = _palette[idx % _palette.length];
+
+      return PieChartSectionData(
+        color: color,
+        value: acc.balanceCents.toDouble(),
+        title: '',
+        radius: radius,
+      );
+    }).toList();
   }
 }

@@ -1,6 +1,9 @@
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:drift/native.dart';
+import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:fintrack/core/utils/currency_formatter.dart';
 import 'package:fintrack/core/utils/natural_input_parser.dart';
 import 'package:fintrack/core/utils/date_utils.dart';
@@ -22,13 +25,29 @@ import 'package:fintrack/features/budgets/providers/budgets_provider.dart';
 import 'package:fintrack/features/reports/presentation/reports_screen.dart';
 import 'package:fintrack/features/recurring/providers/recurring_provider.dart';
 import 'package:fintrack/features/accounts/providers/accounts_provider.dart';
+import 'package:fintrack/features/accounts/presentation/accounts_screen.dart';
 import 'package:fintrack/features/transactions/providers/transactions_provider.dart';
 import 'package:fintrack/features/streaks/presentation/widgets/streak_detail_sheet.dart';
 import 'package:fintrack/features/subscriptions/presentation/subscriptions_screen.dart';
 import 'package:fintrack/features/transactions/presentation/widgets/transaction_detail_dialog.dart';
 import 'package:fintrack/features/transactions/presentation/transactions_screen.dart';
+import 'dart:ffi' show DynamicLibrary;
+// ignore: depend_on_referenced_packages
+import 'package:sqlite3/open.dart';
+import 'package:fintrack/core/services/widget_launch_service.dart';
 
 void main() {
+  setUpAll(() {
+    driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+    open.overrideFor(OperatingSystem.linux, () {
+      try {
+        return DynamicLibrary.open('libsqlite3.so');
+      } catch (_) {
+        return DynamicLibrary.open('libsqlite3.so.0');
+      }
+    });
+  });
+
   group('CurrencyFormatter Tests', () {
     test('formatCents formats correctly with symbol and decimals', () {
       expect(CurrencyFormatter.formatCents(125000, symbol: '\$'), '\$1,250.00');
@@ -96,7 +115,7 @@ void main() {
   });
 
   group('CsvJsonExporter Tests', () {
-    test('converts transactions to CSV properly', () {
+    test('converts transactions to CSV properly with fee support', () {
       final items = [
         CsvExportData(
           date: 'Aug 31, 2026',
@@ -106,13 +125,25 @@ void main() {
           amount: 15.50,
           note: 'Coffee',
           tags: '#coffee',
-        )
+        ),
+        CsvExportData(
+          date: 'Aug 31, 2026',
+          account: 'Checking Bank',
+          category: 'Transfer',
+          type: 'transfer',
+          amount: 50.00,
+          fee: 2.50,
+          note: 'Wire to Savings',
+          tags: '#savings',
+        ),
       ];
 
       final csv = CsvJsonExporter.transactionsToCsv(items);
-      expect(csv.contains('Date,Account,Category,Type,Amount,Note,Tags'), isTrue);
+      expect(csv.contains('Date,Account,Category,Type,Amount,Fee,Note,Tags'), isTrue);
       expect(csv.contains('Food & Dining'), isTrue);
       expect(csv.contains('15.50'), isTrue);
+      expect(csv.contains('2.50'), isTrue);
+      expect(csv.contains('Wire to Savings'), isTrue);
     });
 
     test('exports and parses native backup JSON', () {
@@ -123,12 +154,216 @@ void main() {
         budgets: [],
         goals: [],
         merchantRules: [],
+        recurringRules: [{'note': 'Netflix'}],
+        tags: [{'name': 'fun'}],
+        currencyCode: 'USD',
       );
 
       final parsed = CsvJsonExporter.parseBackupJson(jsonStr);
       expect(parsed, isNotNull);
       expect(parsed!['app'], 'FinTrack');
       expect(parsed['accounts'], isNotEmpty);
+      expect(parsed['recurring_rules'], isNotEmpty);
+      expect(parsed['currency'], 'USD');
+    });
+
+    test('full backup export and import round-trip preserves all tables atomically', () async {
+      final db1 = AppDatabase.forTesting(NativeDatabase.memory());
+
+      // Seed db1
+      final accId = await db1.into(db1.accounts).insert(
+        AccountsCompanion.insert(
+          name: 'Primary Checking',
+          type: 'bank',
+          initialBalanceCents: const Value(50000),
+          currency: const Value('USD'),
+        ),
+      );
+      final catId = await db1.into(db1.categories).insert(
+        CategoriesCompanion.insert(
+          name: 'Groceries',
+          type: 'expense',
+          colorValue: const Value(0xFF10B981),
+          icon: const Value('shopping_bag'),
+        ),
+      );
+      await db1.into(db1.transactions).insert(
+        TransactionsCompanion.insert(
+          accountId: accId,
+          categoryId: Value(catId),
+          amountCents: 4500,
+          type: 'expense',
+          note: const Value('Weekly market'),
+          date: DateTime(2026, 8, 15),
+          feeCents: const Value(150),
+          tagIds: const Value('#market'),
+        ),
+      );
+      await db1.into(db1.recurringRules).insert(
+        RecurringRulesCompanion.insert(
+          accountId: accId,
+          categoryId: Value(catId),
+          amountCents: 1200,
+          type: 'expense',
+          frequency: 'monthly',
+          nextRunDate: DateTime(2026, 9, 1),
+          note: const Value('Spotify Subscription'),
+        ),
+      );
+      await db1.into(db1.budgets).insert(
+        BudgetsCompanion.insert(
+          categoryId: catId,
+          amountCents: 30000,
+          startDate: DateTime(2026, 8, 1),
+        ),
+      );
+      await db1.into(db1.goals).insert(
+        GoalsCompanion.insert(
+          name: 'New Phone',
+          targetAmountCents: 80000,
+          targetDate: DateTime(2026, 12, 31),
+        ),
+      );
+      await db1.into(db1.streakStates).insertOnConflictUpdate(
+        StreakStatesCompanion.insert(
+          id: const Value(1),
+          currentStreak: const Value(7),
+          longestStreak: const Value(14),
+          lastLoggedDate: const Value('2026-08-31'),
+        ),
+      );
+      await db1.into(db1.milestonesAchieved).insert(
+        MilestonesAchievedCompanion.insert(
+          milestoneKey: 'first_tx',
+          achievedAt: DateTime.now().toIso8601String(),
+        ),
+      );
+      await db1.into(db1.tags).insert(
+        TagsCompanion.insert(name: 'summer'),
+      );
+
+      // Export from db1
+      final accounts = await db1.getAllAccounts();
+      final categories = await db1.getCategories();
+      final transactions = await db1.select(db1.transactions).get();
+      final budgets = await db1.select(db1.budgets).get();
+      final goals = await db1.select(db1.goals).get();
+      final rules = await db1.select(db1.merchantRules).get();
+      final people = await db1.getAllPeople();
+      final loans = await db1.select(db1.loans).get();
+      final loanPayments = await db1.select(db1.loanPayments).get();
+      final recurring = await db1.select(db1.recurringRules).get();
+      final tags = await db1.select(db1.tags).get();
+      final streak = await (db1.select(db1.streakStates)..limit(1)).getSingleOrNull();
+      final milestones = await db1.select(db1.milestonesAchieved).get();
+
+      final jsonBackupStr = CsvJsonExporter.exportFullBackupJson(
+        accounts: accounts.map((a) => a.toJson()).toList(),
+        categories: categories.map((c) => c.toJson()).toList(),
+        transactions: transactions.map((t) => t.toJson()).toList(),
+        budgets: budgets.map((b) => b.toJson()).toList(),
+        goals: goals.map((g) => g.toJson()).toList(),
+        merchantRules: rules.map((r) => r.toJson()).toList(),
+        people: people.map((p) => p.toJson()).toList(),
+        loans: loans.map((l) => l.toJson()).toList(),
+        loanPayments: loanPayments.map((lp) => lp.toJson()).toList(),
+        recurringRules: recurring.map((r) => r.toJson()).toList(),
+        tags: tags.map((t) => t.toJson()).toList(),
+        streakState: streak?.toJson(),
+        milestones: milestones.map((m) => m.toJson()).toList(),
+        currencyCode: 'USD',
+      );
+
+      final parsed = CsvJsonExporter.parseBackupJson(jsonBackupStr);
+      expect(parsed, isNotNull);
+      expect(parsed!['currency'], 'USD');
+      expect((parsed['recurring_rules'] as List).length, 1);
+      expect((parsed['tags'] as List).length, 1);
+
+      // Restore into fresh db2
+      final db2 = AppDatabase.forTesting(NativeDatabase.memory());
+      final importResult = await CsvJsonExporter.importBackupData(
+        db: db2,
+        data: parsed,
+      );
+
+      expect(importResult.accountsCount, accounts.length);
+      expect(importResult.categoriesCount, categories.length);
+      expect(importResult.transactionsCount, transactions.length);
+      expect(importResult.detectedCurrencyCode, 'USD');
+
+      // Verify db2 contents
+      final restoredTxs = await db2.select(db2.transactions).get();
+      expect(restoredTxs.length, 1);
+      expect(restoredTxs.first.amountCents, 4500);
+      expect(restoredTxs.first.feeCents, 150);
+      expect(restoredTxs.first.note, 'Weekly market');
+
+      final restoredRecurring = await db2.select(db2.recurringRules).get();
+      expect(restoredRecurring.length, 1);
+      expect(restoredRecurring.first.amountCents, 1200);
+      expect(restoredRecurring.first.note, 'Spotify Subscription');
+
+      final restoredBudgets = await db2.select(db2.budgets).get();
+      expect(restoredBudgets.length, 1);
+      expect(restoredBudgets.first.amountCents, 30000);
+
+      final restoredGoals = await db2.select(db2.goals).get();
+      expect(restoredGoals.length, 1);
+      expect(restoredGoals.first.name, 'New Phone');
+
+      final restoredStreak = await (db2.select(db2.streakStates)..limit(1)).getSingleOrNull();
+      expect(restoredStreak, isNotNull);
+      expect(restoredStreak!.currentStreak, 7);
+      expect(restoredStreak.longestStreak, 14);
+
+      final restoredMilestones = await db2.select(db2.milestonesAchieved).get();
+      expect(restoredMilestones.any((m) => m.milestoneKey == 'first_tx'), isTrue);
+
+      final restoredTags = await db2.select(db2.tags).get();
+      expect(restoredTags.any((t) => t.name == 'summer'), isTrue);
+
+      await db1.close();
+      await db2.close();
+    });
+
+    test('external UUID-based backup imports properly into database', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+
+      final externalData = {
+        'accounts': [
+          {'id': 'acc-ext-1', 'name': 'Bkash Wallet', 'currency': 'BDT', 'icon': 'phone'}
+        ],
+        'categories': [
+          {'id': 'cat-ext-1', 'name': 'Snacks', 'color': -16711936, 'icon': 'fastfood'}
+        ],
+        'transactions': [
+          {
+            'id': 'tx-ext-1',
+            'accountId': 'acc-ext-1',
+            'categoryId': 'cat-ext-1',
+            'amount': 150.0,
+            'type': 'EXPENSE',
+            'title': 'Evening snacks',
+            'dateTime': 1788089520000,
+          }
+        ],
+        'currency': 'BDT',
+      };
+
+      final importResult = await CsvJsonExporter.importBackupData(db: db, data: externalData);
+      expect(importResult.accountsCount, 1);
+      expect(importResult.categoriesCount, 1);
+      expect(importResult.transactionsCount, 1);
+      expect(importResult.detectedCurrencyCode, 'BDT');
+
+      final txs = await db.select(db.transactions).get();
+      expect(txs.length, 1);
+      expect(txs.first.amountCents, 15000);
+      expect(txs.first.type, 'expense');
+      expect(txs.first.note, 'Evening snacks');
+
+      await db.close();
     });
 
     test('parses external UUID-based JSON backup format and sanitizes null bytes', () {
@@ -212,6 +447,8 @@ void main() {
       expect(find.text('\$5,000.00'), findsOneWidget);
       expect(find.text('\$2,000.00'), findsOneWidget);
       expect(find.text('+\$3,000.00'), findsOneWidget);
+      expect(find.text('Flow Comparison'), findsOneWidget);
+      expect(find.byType(BarChart), findsOneWidget);
     });
 
     testWidgets('SplashScreen renders FinTrack brand title and tagline', (WidgetTester tester) async {
@@ -1236,6 +1473,347 @@ void main() {
       expect(find.text('Total Deducted (Main Bank):'), findsOneWidget);
       expect(find.text('\$102.50'), findsOneWidget);
       expect(find.text('Credited (Wallet Cash):'), findsOneWidget);
+    });
+
+    testWidgets('AccountsScreen renders Asset Allocation Donut Chart using PieChart from fl_chart', (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            netWorthProvider.overrideWithValue(
+              AsyncValue.data(
+                NetWorthSummary(
+                  totalAssetsCents: 150000,
+                  totalLiabilitiesCents: 0,
+                  netWorthCents: 150000,
+                  accountsWithBalance: [
+                    AccountWithBalance(
+                      account: const Account(
+                        id: 1,
+                        name: 'Bank Checking',
+                        type: 'bank',
+                        initialBalanceCents: 100000,
+                        currency: 'USD',
+                        icon: 'account_balance',
+                        isArchived: false,
+                      ),
+                      balanceCents: 100000,
+                    ),
+                    AccountWithBalance(
+                      account: const Account(
+                        id: 2,
+                        name: 'Cash Wallet',
+                        type: 'cash',
+                        initialBalanceCents: 50000,
+                        currency: 'USD',
+                        icon: 'wallet',
+                        isArchived: false,
+                      ),
+                      balanceCents: 50000,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          child: const MaterialApp(
+            home: AccountsScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Asset Allocation'), findsOneWidget);
+      expect(find.text('2 Accounts'), findsOneWidget);
+      expect(find.byType(PieChart), findsOneWidget);
+    });
+
+    testWidgets('BudgetsScreen renders Budget Allocation Donut Chart using PieChart from fl_chart', (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            safeToSpendProvider.overrideWithValue(
+              const AsyncValue.data(
+                SafeToSpendData(
+                  safeToSpendCents: 50000,
+                  totalBudgetedCents: 100000,
+                  totalSpentCents: 50000,
+                  upcomingBillsCents: 0,
+                  goalCommitmentsCents: 0,
+                  hasBudgets: true,
+                  isStrict: false,
+                ),
+              ),
+            ),
+            budgetsWithProgressProvider.overrideWith(
+              (ref) => Stream.value([
+                BudgetWithCategory(
+                  budget: Budget(
+                    id: 1,
+                    categoryId: 10,
+                    amountCents: 60000,
+                    period: 'monthly',
+                    startDate: DateTime(2026, 9, 1),
+                    rolloverEnabled: false,
+                  ),
+                  category: const Category(
+                    id: 10,
+                    name: 'Groceries',
+                    type: 'expense',
+                    icon: 'shopping_cart',
+                    colorValue: 0xFF10B981,
+                    parentId: null,
+                    isDefault: true,
+                  ),
+                  spentCents: 30000,
+                ),
+                BudgetWithCategory(
+                  budget: Budget(
+                    id: 2,
+                    categoryId: 11,
+                    amountCents: 40000,
+                    period: 'monthly',
+                    startDate: DateTime(2026, 9, 1),
+                    rolloverEnabled: false,
+                  ),
+                  category: const Category(
+                    id: 11,
+                    name: 'Dining Out',
+                    type: 'expense',
+                    icon: 'restaurant',
+                    colorValue: 0xFFF59E0B,
+                    parentId: null,
+                    isDefault: true,
+                  ),
+                  spentCents: 20000,
+                ),
+              ]),
+            ),
+          ],
+          child: const MaterialApp(
+            home: BudgetsScreen(),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Budget Allocation'), findsOneWidget);
+      expect(find.text('2 Categories'), findsOneWidget);
+      expect(find.byType(PieChart), findsOneWidget);
+    });
+
+    testWidgets('ReportsScreen renders Cash Flow LineChart, Day of Week BarChart, and Category PieChart from fl_chart', (tester) async {
+      final now = DateTime.now();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            fullAnalyticsProvider.overrideWith(
+              (ref) => Stream.value(
+                FullAnalyticsReport(
+                  dateRange: DateRange(
+                    start: DateTime(now.year, now.month, 1),
+                    end: DateTime(now.year, now.month + 1, 0),
+                    label: 'This Month',
+                  ),
+                  totalIncomeCents: 500000,
+                  totalExpenseCents: 200000,
+                  totalTransferCents: 50000,
+                  netSavingsCents: 300000,
+                  overallSavingsRate: 60.0,
+                  monthlyTrends: [
+                    MonthlyTrendPoint(
+                      monthDate: DateTime(now.year, now.month - 1, 1),
+                      label: 'Last Month',
+                      incomeCents: 400000,
+                      expenseCents: 250000,
+                      transferCents: 20000,
+                      netCents: 150000,
+                      savingsRate: 37.5,
+                    ),
+                    MonthlyTrendPoint(
+                      monthDate: DateTime(now.year, now.month, 1),
+                      label: 'This Month',
+                      incomeCents: 500000,
+                      expenseCents: 200000,
+                      transferCents: 50000,
+                      netCents: 300000,
+                      savingsRate: 60.0,
+                    ),
+                  ],
+                  categoryBreakdowns: [
+                    CategoryBreakdownItem(
+                      category: const Category(
+                        id: 10,
+                        name: 'Food',
+                        type: 'expense',
+                        icon: 'restaurant',
+                        colorValue: 0xFFEF4444,
+                        parentId: null,
+                        isDefault: true,
+                      ),
+                      totalCents: 120000,
+                      percentage: 0.6,
+                      transactionCount: 5,
+                    ),
+                    CategoryBreakdownItem(
+                      category: const Category(
+                        id: 11,
+                        name: 'Shopping',
+                        type: 'expense',
+                        icon: 'shopping_bag',
+                        colorValue: 0xFF3B82F6,
+                        parentId: null,
+                        isDefault: true,
+                      ),
+                      totalCents: 80000,
+                      percentage: 0.4,
+                      transactionCount: 3,
+                    ),
+                  ],
+                  momComparison: MonthOverMonthComparison(
+                    currentMonthIncomeCents: 500000,
+                    currentMonthExpenseCents: 200000,
+                    lastMonthIncomeCents: 400000,
+                    lastMonthExpenseCents: 250000,
+                  ),
+                  tagBreakdowns: [],
+                  accountBreakdowns: [],
+                  topMerchants: [],
+                  dayOfWeekSpends: [
+                    DayOfWeekSpendItem(weekday: 1, dayName: 'Mon', totalCents: 20000),
+                    DayOfWeekSpendItem(weekday: 2, dayName: 'Tue', totalCents: 30000),
+                    DayOfWeekSpendItem(weekday: 3, dayName: 'Wed', totalCents: 25000),
+                    DayOfWeekSpendItem(weekday: 4, dayName: 'Thu', totalCents: 40000),
+                    DayOfWeekSpendItem(weekday: 5, dayName: 'Fri', totalCents: 50000),
+                    DayOfWeekSpendItem(weekday: 6, dayName: 'Sat', totalCents: 20000),
+                    DayOfWeekSpendItem(weekday: 7, dayName: 'Sun', totalCents: 15000),
+                  ],
+                  timeOfMonthSpends: [],
+                ),
+              ),
+            ),
+          ],
+          child: const MaterialApp(
+            home: ReportsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Check for fl_chart widgets rendered in ReportsScreen
+      expect(find.byType(LineChart), findsOneWidget);
+      expect(find.byType(BarChart), findsWidgets);
+      expect(find.byType(PieChart), findsOneWidget);
+    });
+
+    testWidgets('ReportsScreen handles cleared storage/empty data gracefully without chart boundary errors', (tester) async {
+      final now = DateTime.now();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            fullAnalyticsProvider.overrideWith(
+              (ref) => Stream.value(
+                FullAnalyticsReport(
+                  dateRange: DateRange(
+                    start: DateTime(now.year, now.month, 1),
+                    end: DateTime(now.year, now.month + 1, 0),
+                    label: 'This Month',
+                  ),
+                  totalIncomeCents: 0,
+                  totalExpenseCents: 0,
+                  totalTransferCents: 0,
+                  netSavingsCents: 0,
+                  overallSavingsRate: 0.0,
+                  monthlyTrends: List.generate(6, (index) {
+                    final monthTarget = DateTime(now.year, now.month - (5 - index), 1);
+                    return MonthlyTrendPoint(
+                      monthDate: monthTarget,
+                      label: AppDateUtils.formatShortMonth(monthTarget),
+                      incomeCents: 0,
+                      expenseCents: 0,
+                      transferCents: 0,
+                      netCents: 0,
+                      savingsRate: 0.0,
+                    );
+                  }),
+                  categoryBreakdowns: [],
+                  momComparison: MonthOverMonthComparison(
+                    currentMonthIncomeCents: 0,
+                    currentMonthExpenseCents: 0,
+                    lastMonthIncomeCents: 0,
+                    lastMonthExpenseCents: 0,
+                  ),
+                  tagBreakdowns: [],
+                  accountBreakdowns: [],
+                  topMerchants: [],
+                  dayOfWeekSpends: [],
+                  timeOfMonthSpends: [],
+                ),
+              ),
+            ),
+          ],
+          child: const MaterialApp(
+            home: ReportsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Verify empty states are displayed without errors or overflowing charts
+      expect(find.text('No expense records for this period'), findsOneWidget);
+      expect(find.text('No spending records yet'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    test('WidgetLaunchService correctly tracks, consumes, and handles pending quick-add types', () {
+      WidgetLaunchService.resetForTesting();
+      expect(WidgetLaunchService.pendingType, isNull);
+
+      WidgetLaunchService.setPendingTypeForTesting('expense');
+      expect(WidgetLaunchService.pendingType, 'expense');
+
+      final consumed = WidgetLaunchService.consumePendingType();
+      expect(consumed, 'expense');
+      expect(WidgetLaunchService.pendingType, isNull);
+
+      WidgetLaunchService.resetForTesting();
+      WidgetLaunchService.handleQuickAdd('income');
+      expect(WidgetLaunchService.pendingType, 'income');
+      expect(WidgetLaunchService.consumePendingType(), 'income');
+
+      WidgetLaunchService.resetForTesting();
+    });
+
+    testWidgets('QuickAddSheet initializes in income and transfer modes from widget launch', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: QuickAddSheet(initialType: 'income'),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(find.byType(QuickAddSheet), findsOneWidget);
+      expect(find.text('Income'), findsWidgets);
+    });
+
+    testWidgets('SplashScreen navigates cleanly with pending widget launch type', (WidgetTester tester) async {
+      WidgetLaunchService.setPendingTypeForTesting('expense');
+      expect(WidgetLaunchService.pendingType, 'expense');
+
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: SplashScreen(autoNavigate: false),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(SplashScreen), findsOneWidget);
+      WidgetLaunchService.resetForTesting();
     });
   });
 }

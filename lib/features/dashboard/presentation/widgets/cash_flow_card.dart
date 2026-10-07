@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/constants/app_colors.dart';
@@ -39,6 +41,7 @@ class CashFlowCard extends ConsumerWidget {
                 icon: Icons.arrow_outward_rounded,
                 symbol: currency.symbol,
                 isDark: isDark,
+                accentColor: AppColors.income,
               ),
             ),
             const SizedBox(width: 12),
@@ -50,6 +53,7 @@ class CashFlowCard extends ConsumerWidget {
                 icon: Icons.arrow_downward_rounded,
                 symbol: currency.symbol,
                 isDark: isDark,
+                accentColor: AppColors.expense,
               ),
             ),
           ],
@@ -123,7 +127,144 @@ class CashFlowCard extends ConsumerWidget {
             ],
           ),
         ),
+        if (incomeCents > 0 || expenseCents > 0) ...[
+          const SizedBox(height: 12),
+          _buildMiniBarChart(isDark, currency.symbol),
+        ],
       ],
+    );
+  }
+
+  Widget _buildMiniBarChart(bool isDark, String symbol) {
+    final maxCents = incomeCents > expenseCents ? incomeCents : expenseCents;
+    if (maxCents <= 0) return const SizedBox.shrink();
+
+    final maxY = math.max((maxCents / 100.0) * 1.25, 1.0);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+      decoration: BoxDecoration(
+        color: isDark ? AppColors.darkSurface : AppColors.lightSurface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: isDark ? AppColors.darkBorder : AppColors.lightBorder,
+          width: 1.0,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Flow Comparison',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,
+                ),
+              ),
+              Row(
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: const BoxDecoration(
+                      color: AppColors.income,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    'In',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: isDark ? AppColors.darkTextMuted : AppColors.lightTextMuted,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: const BoxDecoration(
+                      color: AppColors.expense,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    'Out',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: isDark ? AppColors.darkTextMuted : AppColors.lightTextMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 60,
+            child: RepaintBoundary(
+              child: ClipRect(
+                child: BarChart(
+                  BarChartData(
+                    alignment: BarChartAlignment.spaceEvenly,
+                    maxY: maxY,
+                    barTouchData: BarTouchData(
+                      touchTooltipData: BarTouchTooltipData(
+                        getTooltipColor: (_) => isDark ? AppColors.darkSurfaceElevated : Colors.black87,
+                        getTooltipItem: (group, groupIndex, rod, rodIndex) {
+                          final isIncome = group.x == 0;
+                          final amt = CurrencyFormatter.formatCents(
+                            isIncome ? incomeCents : expenseCents,
+                            symbol: symbol,
+                          );
+                          return BarTooltipItem(
+                            '${isIncome ? "Income" : "Expense"}\n$amt',
+                            const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                          );
+                        },
+                      ),
+                    ),
+                    titlesData: const FlTitlesData(show: false),
+                    gridData: const FlGridData(show: false),
+                    borderData: FlBorderData(show: false),
+                    barGroups: [
+                      BarChartGroupData(
+                        x: 0,
+                        barRods: [
+                          BarChartRodData(
+                            toY: (incomeCents / 100.0).clamp(0.0, maxY),
+                            color: AppColors.income,
+                            width: 32,
+                            borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
+                          ),
+                        ],
+                      ),
+                      BarChartGroupData(
+                        x: 1,
+                        barRods: [
+                          BarChartRodData(
+                            toY: (expenseCents / 100.0).clamp(0.0, maxY),
+                            color: AppColors.expense,
+                            width: 32,
+                            borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -133,7 +274,9 @@ class CashFlowCard extends ConsumerWidget {
     required IconData icon,
     required String symbol,
     required bool isDark,
+    Color? accentColor,
   }) {
+    final activeColor = accentColor ?? (isDark ? AppColors.darkTextPrimary : AppColors.lightTextPrimary);
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
@@ -161,7 +304,7 @@ class CashFlowCard extends ConsumerWidget {
               Icon(
                 icon,
                 size: 18,
-                color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,
+                color: activeColor,
               ),
             ],
           ),
@@ -174,7 +317,7 @@ class CashFlowCard extends ConsumerWidget {
               style: TextStyle(
                 fontSize: 20,
                 fontWeight: FontWeight.w800,
-                color: isDark ? AppColors.darkTextPrimary : AppColors.lightTextPrimary,
+                color: activeColor,
                 letterSpacing: -0.5,
               ),
             ),

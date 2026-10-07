@@ -9,6 +9,7 @@ class CsvExportData {
   final String category;
   final String type;
   final double amount;
+  final double fee;
   final String note;
   final String tags;
 
@@ -18,6 +19,7 @@ class CsvExportData {
     required this.category,
     required this.type,
     required this.amount,
+    this.fee = 0.0,
     required this.note,
     required this.tags,
   });
@@ -41,7 +43,7 @@ class CsvJsonExporter {
   /// Converts transaction list to standard CSV string
   static String transactionsToCsv(List<CsvExportData> items) {
     final List<List<dynamic>> rows = [
-      ['Date', 'Account', 'Category', 'Type', 'Amount', 'Note', 'Tags']
+      ['Date', 'Account', 'Category', 'Type', 'Amount', 'Fee', 'Note', 'Tags']
     ];
 
     for (final item in items) {
@@ -51,6 +53,7 @@ class CsvJsonExporter {
         item.category,
         item.type,
         item.amount.toStringAsFixed(2),
+        item.fee > 0 ? item.fee.toStringAsFixed(2) : '',
         item.note,
         item.tags,
       ]);
@@ -70,10 +73,16 @@ class CsvJsonExporter {
     List<Map<String, dynamic>>? people,
     List<Map<String, dynamic>>? loans,
     List<Map<String, dynamic>>? loanPayments,
+    List<Map<String, dynamic>>? recurringRules,
+    List<Map<String, dynamic>>? tags,
+    Map<String, dynamic>? streakState,
+    List<Map<String, dynamic>>? milestones,
+    String? currencyCode,
   }) {
     final payload = {
       'app': 'FinTrack',
       'version': '1.0.0',
+      'currency': currencyCode ?? 'USD',
       'exported_at': DateTime.now().toIso8601String(),
       'accounts': accounts,
       'categories': categories,
@@ -84,6 +93,10 @@ class CsvJsonExporter {
       'people': people ?? [],
       'loans': loans ?? [],
       'loan_payments': loanPayments ?? [],
+      'recurring_rules': recurringRules ?? [],
+      'tags': tags ?? [],
+      'streak_state': streakState,
+      'milestones': milestones ?? [],
     };
 
     return const JsonEncoder.withIndent('  ').convert(payload);
@@ -187,194 +200,296 @@ class CsvJsonExporter {
     required AppDatabase db,
     required Map<String, dynamic> data,
   }) async {
-    int accountsCreated = 0;
-    int categoriesCreated = 0;
-    int transactionsCreated = 0;
-    String? detectedCurrency;
+    return await db.transaction(() async {
+      int accountsCreated = 0;
+      int categoriesCreated = 0;
+      int transactionsCreated = 0;
+      String? detectedCurrency;
 
-    // Detect currency from settings if present
-    if (data['settings'] is List && (data['settings'] as List).isNotEmpty) {
-      final s = (data['settings'] as List).first;
-      if (s is Map && s['currency'] != null) {
-        detectedCurrency = s['currency'].toString().toUpperCase();
-      }
-    }
-
-    final isFinTrackNative = data['app'] == 'FinTrack';
-
-    if (isFinTrackNative) {
-      // 1. Native FinTrack Import
-      final rawAccounts = data['accounts'] as List? ?? [];
-      final rawCategories = data['categories'] as List? ?? [];
-      final rawTransactions = data['transactions'] as List? ?? [];
-
-      for (final a in rawAccounts) {
-        if (a is Map<String, dynamic>) {
-          await db.into(db.accounts).insertOnConflictUpdate(
-                AccountsCompanion.insert(
-                  id: a['id'] is int ? Value(a['id']) : const Value.absent(),
-                  name: a['name']?.toString() ?? 'Account',
-                  type: a['type']?.toString() ?? 'bank',
-                  initialBalanceCents: Value(a['initialBalanceCents'] ?? 0),
-                  currency: Value(a['currency']?.toString() ?? 'USD'),
-                  icon: Value(a['icon']?.toString() ?? 'account_balance'),
-                ),
-              );
-          accountsCreated++;
+      // Detect currency from payload or settings if present
+      if (data['currency'] != null) {
+        detectedCurrency = data['currency'].toString().toUpperCase();
+      } else if (data['settings'] is List && (data['settings'] as List).isNotEmpty) {
+        final s = (data['settings'] as List).first;
+        if (s is Map && s['currency'] != null) {
+          detectedCurrency = s['currency'].toString().toUpperCase();
         }
       }
 
-      for (final c in rawCategories) {
-        if (c is Map<String, dynamic>) {
-          await db.into(db.categories).insertOnConflictUpdate(
-                CategoriesCompanion.insert(
-                  id: c['id'] is int ? Value(c['id']) : const Value.absent(),
-                  name: c['name']?.toString() ?? 'Category',
-                  type: c['type']?.toString() ?? 'expense',
-                  colorValue: Value(c['colorValue'] ?? 0xFF10B981),
-                  icon: Value(c['icon']?.toString() ?? 'category'),
-                  isDefault: Value(c['isDefault'] ?? false),
-                ),
-              );
-          categoriesCreated++;
+      final isFinTrackNative = data['app'] == 'FinTrack';
+
+      if (isFinTrackNative) {
+        // 1. Native FinTrack Import
+        final rawAccounts = data['accounts'] as List? ?? [];
+        final rawCategories = data['categories'] as List? ?? [];
+        final rawTransactions = data['transactions'] as List? ?? [];
+
+        for (final a in rawAccounts) {
+          if (a is Map<String, dynamic>) {
+            await db.into(db.accounts).insertOnConflictUpdate(
+                  AccountsCompanion.insert(
+                    id: a['id'] is int ? Value(a['id']) : const Value.absent(),
+                    name: a['name']?.toString() ?? 'Account',
+                    type: a['type']?.toString() ?? 'bank',
+                    initialBalanceCents: Value(a['initialBalanceCents'] ?? 0),
+                    currency: Value(a['currency']?.toString() ?? 'USD'),
+                    icon: Value(a['icon']?.toString() ?? 'account_balance'),
+                  ),
+                );
+            accountsCreated++;
+          }
         }
-      }
 
-      for (final t in rawTransactions) {
-        if (t is Map<String, dynamic>) {
-          final dateStr = t['date']?.toString();
-          final dt = dateStr != null ? DateTime.tryParse(dateStr) ?? DateTime.now() : DateTime.now();
-
-          await db.into(db.transactions).insert(
-                TransactionsCompanion.insert(
-                  accountId: t['accountId'] ?? 1,
-                  toAccountId: Value(t['toAccountId']),
-                  categoryId: Value(t['categoryId']),
-                  amountCents: t['amountCents'] ?? 0,
-                  type: t['type']?.toString() ?? 'expense',
-                  note: Value(t['note']?.toString() ?? ''),
-                  tagIds: Value(t['tagIds']?.toString() ?? ''),
-                  date: dt,
-                ),
-              );
-          transactionsCreated++;
+        for (final c in rawCategories) {
+          if (c is Map<String, dynamic>) {
+            await db.into(db.categories).insertOnConflictUpdate(
+                  CategoriesCompanion.insert(
+                    id: c['id'] is int ? Value(c['id']) : const Value.absent(),
+                    name: c['name']?.toString() ?? 'Category',
+                    type: c['type']?.toString() ?? 'expense',
+                    colorValue: Value(c['colorValue'] ?? 0xFF10B981),
+                    icon: Value(c['icon']?.toString() ?? 'category'),
+                    isDefault: Value(c['isDefault'] ?? false),
+                  ),
+                );
+            categoriesCreated++;
+          }
         }
-      }
 
-      // Restore budgets if present
-      final rawBudgets = data['budgets'] as List? ?? [];
-      for (final b in rawBudgets) {
-        if (b is Map<String, dynamic> && b['categoryId'] != null) {
-          final startDateStr = b['startDate']?.toString();
-          final sdt = startDateStr != null ? DateTime.tryParse(startDateStr) ?? DateTime.now() : DateTime.now();
-          await db.into(db.budgets).insert(
-                BudgetsCompanion.insert(
-                  categoryId: b['categoryId'],
-                  amountCents: b['amountCents'] ?? 0,
-                  period: Value(b['period']?.toString() ?? 'monthly'),
-                  startDate: sdt,
-                  rolloverEnabled: Value(b['rolloverEnabled'] ?? false),
-                ),
-              );
+        for (final t in rawTransactions) {
+          if (t is Map<String, dynamic>) {
+            final dateStr = t['date']?.toString();
+            final dt = dateStr != null ? DateTime.tryParse(dateStr) ?? DateTime.now() : DateTime.now();
+            final createdAtStr = t['createdAt']?.toString();
+            final cdt = createdAtStr != null ? DateTime.tryParse(createdAtStr) ?? dt : dt;
+            final deletedAtStr = t['deletedAt']?.toString();
+            final ddt = deletedAtStr != null ? DateTime.tryParse(deletedAtStr) : null;
+
+            await db.into(db.transactions).insertOnConflictUpdate(
+                  TransactionsCompanion.insert(
+                    id: t['id'] is int ? Value(t['id']) : const Value.absent(),
+                    accountId: t['accountId'] ?? 1,
+                    toAccountId: Value(t['toAccountId']),
+                    categoryId: Value(t['categoryId']),
+                    amountCents: t['amountCents'] ?? 0,
+                    type: t['type']?.toString() ?? 'expense',
+                    note: Value(t['note']?.toString() ?? ''),
+                    tagIds: Value(t['tagIds']?.toString() ?? ''),
+                    receiptPath: Value(t['receiptPath']?.toString()),
+                    isRecurring: Value(t['isRecurring'] ?? false),
+                    recurringId: Value(t['recurringId']),
+                    feeCents: Value(t['feeCents'] ?? 0),
+                    createdAt: Value(cdt),
+                    deletedAt: Value(ddt),
+                    date: dt,
+                  ),
+                );
+            transactionsCreated++;
+          }
         }
-      }
 
-      // Restore goals if present
-      final rawGoals = data['goals'] as List? ?? [];
-      for (final g in rawGoals) {
-        if (g is Map<String, dynamic> && g['name'] != null) {
-          final targetDateStr = g['targetDate']?.toString();
-          final tdt = targetDateStr != null ? DateTime.tryParse(targetDateStr) ?? DateTime.now() : DateTime.now();
-          await db.into(db.goals).insert(
-                GoalsCompanion.insert(
-                  name: g['name'].toString(),
-                  targetAmountCents: g['targetAmountCents'] ?? 0,
-                  currentAmountCents: Value(g['currentAmountCents'] ?? 0),
-                  targetDate: tdt,
-                  linkedAccountId: Value(g['linkedAccountId']),
-                ),
-              );
+        // Restore budgets if present
+        final rawBudgets = data['budgets'] as List? ?? [];
+        for (final b in rawBudgets) {
+          if (b is Map<String, dynamic> && b['categoryId'] != null) {
+            final startDateStr = b['startDate']?.toString();
+            final sdt = startDateStr != null ? DateTime.tryParse(startDateStr) ?? DateTime.now() : DateTime.now();
+            await db.into(db.budgets).insertOnConflictUpdate(
+                  BudgetsCompanion.insert(
+                    id: b['id'] is int ? Value(b['id']) : const Value.absent(),
+                    categoryId: b['categoryId'],
+                    amountCents: b['amountCents'] ?? 0,
+                    period: Value(b['period']?.toString() ?? 'monthly'),
+                    startDate: sdt,
+                    rolloverEnabled: Value(b['rolloverEnabled'] ?? false),
+                  ),
+                );
+          }
         }
-      }
 
-      // Restore merchant rules if present
-      final rawRules = data['merchant_rules'] as List? ?? [];
-      for (final r in rawRules) {
-        final keyword = (r['keyword'] ?? r['pattern'])?.toString();
-        final catId = r['categoryId'];
-        if (keyword != null && catId is int) {
-          await db.into(db.merchantRules).insertOnConflictUpdate(
+        // Restore goals if present
+        final rawGoals = data['goals'] as List? ?? [];
+        for (final g in rawGoals) {
+          if (g is Map<String, dynamic> && g['name'] != null) {
+            final targetDateStr = g['targetDate']?.toString();
+            final tdt = targetDateStr != null ? DateTime.tryParse(targetDateStr) ?? DateTime.now() : DateTime.now();
+            await db.into(db.goals).insertOnConflictUpdate(
+                  GoalsCompanion.insert(
+                    id: g['id'] is int ? Value(g['id']) : const Value.absent(),
+                    name: g['name'].toString(),
+                    targetAmountCents: g['targetAmountCents'] ?? 0,
+                    currentAmountCents: Value(g['currentAmountCents'] ?? 0),
+                    targetDate: tdt,
+                    linkedAccountId: Value(g['linkedAccountId']),
+                  ),
+                );
+          }
+        }
+
+        // Restore recurring rules & subscriptions if present
+        final rawRecurringRules = data['recurring_rules'] as List? ?? [];
+        for (final r in rawRecurringRules) {
+          if (r is Map<String, dynamic> && r['accountId'] != null) {
+            final nextRunStr = r['nextRunDate']?.toString();
+            final ndt = nextRunStr != null ? DateTime.tryParse(nextRunStr) ?? DateTime.now() : DateTime.now();
+            final endStr = r['endDate']?.toString();
+            final edt = endStr != null ? DateTime.tryParse(endStr) : null;
+
+            await db.into(db.recurringRules).insertOnConflictUpdate(
+                  RecurringRulesCompanion.insert(
+                    id: r['id'] is int ? Value(r['id']) : const Value.absent(),
+                    accountId: r['accountId'],
+                    categoryId: Value(r['categoryId']),
+                    amountCents: r['amountCents'] ?? 0,
+                    type: r['type']?.toString() ?? 'expense',
+                    note: Value(r['note']?.toString() ?? ''),
+                    frequency: r['frequency']?.toString() ?? 'monthly',
+                    interval: Value(r['interval'] ?? 1),
+                    nextRunDate: ndt,
+                    endDate: Value(edt),
+                    isActive: Value(r['isActive'] ?? true),
+                    isSubscription: Value(r['isSubscription'] ?? false),
+                  ),
+                );
+          }
+        }
+
+        // Restore merchant rules if present
+        final rawRules = data['merchant_rules'] as List? ?? [];
+        for (final r in rawRules) {
+          final keyword = (r['keyword'] ?? r['pattern'])?.toString().trim();
+          final catId = r['categoryId'];
+          if (keyword != null && keyword.isNotEmpty && catId is int) {
+            final existing = await (db.select(db.merchantRules)..where((tbl) => tbl.keyword.equals(keyword))).getSingleOrNull();
+            if (existing != null) {
+              await (db.update(db.merchantRules)..where((tbl) => tbl.id.equals(existing.id))).write(
+                MerchantRulesCompanion(categoryId: Value(catId)),
+              );
+            } else {
+              await db.into(db.merchantRules).insert(
                 MerchantRulesCompanion.insert(
                   keyword: keyword,
                   categoryId: catId,
                 ),
               );
+            }
+          }
         }
-      }
 
-      // Restore people if present
-      final rawPeople = data['people'] as List? ?? [];
-      for (final p in rawPeople) {
-        if (p is Map<String, dynamic> && p['name'] != null) {
-          await db.into(db.people).insertOnConflictUpdate(
-                PeopleCompanion.insert(
-                  id: p['id'] is int ? Value(p['id']) : const Value.absent(),
-                  name: p['name'].toString(),
-                  phone: Value(p['phone']?.toString()),
+        // Restore tags if present
+        final rawTags = data['tags'] as List? ?? [];
+        for (final tg in rawTags) {
+          if (tg is Map<String, dynamic> && tg['name'] != null) {
+            final tagName = tg['name'].toString().trim();
+            if (tagName.isNotEmpty) {
+              final existingTag = await (db.select(db.tags)..where((tbl) => tbl.name.equals(tagName))).getSingleOrNull();
+              if (existingTag == null) {
+                await db.into(db.tags).insert(
+                  TagsCompanion.insert(name: tagName),
+                );
+              }
+            }
+          }
+        }
+
+        // Restore people if present
+        final rawPeople = data['people'] as List? ?? [];
+        for (final p in rawPeople) {
+          if (p is Map<String, dynamic> && p['name'] != null) {
+            await db.into(db.people).insertOnConflictUpdate(
+                  PeopleCompanion.insert(
+                    id: p['id'] is int ? Value(p['id']) : const Value.absent(),
+                    name: p['name'].toString(),
+                    phone: Value(p['phone']?.toString()),
+                  ),
+                );
+          }
+        }
+
+        // Restore loans if present
+        final rawLoans = data['loans'] as List? ?? [];
+        for (final l in rawLoans) {
+          if (l is Map<String, dynamic> && l['personId'] != null && l['accountId'] != null) {
+            final createdAtStr = l['createdAt']?.toString();
+            final cdt = createdAtStr != null ? DateTime.tryParse(createdAtStr) ?? DateTime.now() : DateTime.now();
+            final dueDateStr = l['dueDate']?.toString();
+            final ddt = dueDateStr != null ? DateTime.tryParse(dueDateStr) : null;
+            final settledAtStr = l['settledAt']?.toString();
+            final sdt = settledAtStr != null ? DateTime.tryParse(settledAtStr) : null;
+
+            await db.into(db.loans).insertOnConflictUpdate(
+                  LoansCompanion.insert(
+                    id: l['id'] is int ? Value(l['id']) : const Value.absent(),
+                    personId: l['personId'],
+                    type: l['type']?.toString() ?? 'lent',
+                    amountCents: l['amountCents'] ?? 0,
+                    accountId: l['accountId'],
+                    createdAt: cdt,
+                    dueDate: Value(ddt),
+                    reminderOption: Value(l['reminderOption']?.toString() ?? 'none'),
+                    note: Value(l['note']?.toString()),
+                    isSettled: Value(l['isSettled'] ?? false),
+                    settledAt: Value(sdt),
+                  ),
+                );
+          }
+        }
+
+        // Restore loan payments if present
+        final rawLoanPayments = data['loan_payments'] as List? ?? [];
+        for (final lp in rawLoanPayments) {
+          if (lp is Map<String, dynamic> && lp['loanId'] != null && lp['accountId'] != null) {
+            final paidAtStr = lp['paidAt']?.toString();
+            final pdt = paidAtStr != null ? DateTime.tryParse(paidAtStr) ?? DateTime.now() : DateTime.now();
+
+            await db.into(db.loanPayments).insertOnConflictUpdate(
+                  LoanPaymentsCompanion.insert(
+                    id: lp['id'] is int ? Value(lp['id']) : const Value.absent(),
+                    loanId: lp['loanId'],
+                    amountCents: lp['amountCents'] ?? 0,
+                    accountId: lp['accountId'],
+                    paidAt: pdt,
+                    note: Value(lp['note']?.toString()),
+                  ),
+                );
+          }
+        }
+
+        // Restore streak state if present
+        if (data['streak_state'] is Map<String, dynamic>) {
+          final ss = data['streak_state'] as Map<String, dynamic>;
+          await db.into(db.streakStates).insertOnConflictUpdate(
+                StreakStatesCompanion.insert(
+                  id: const Value(1),
+                  currentStreak: Value(ss['currentStreak'] ?? 0),
+                  longestStreak: Value(ss['longestStreak'] ?? 0),
+                  lastLoggedDate: Value(ss['lastLoggedDate']?.toString()),
+                  graceMissesUsed: Value(ss['graceMissesUsed'] ?? 0),
+                  graceMissesMonth: Value(ss['graceMissesMonth']?.toString()),
+                  freezeAvailable: Value(ss['freezeAvailable'] ?? 2),
                 ),
               );
         }
-      }
 
-      // Restore loans if present
-      final rawLoans = data['loans'] as List? ?? [];
-      for (final l in rawLoans) {
-        if (l is Map<String, dynamic> && l['personId'] != null && l['accountId'] != null) {
-          final createdAtStr = l['createdAt']?.toString();
-          final cdt = createdAtStr != null ? DateTime.tryParse(createdAtStr) ?? DateTime.now() : DateTime.now();
-          final dueDateStr = l['dueDate']?.toString();
-          final ddt = dueDateStr != null ? DateTime.tryParse(dueDateStr) : null;
-          final settledAtStr = l['settledAt']?.toString();
-          final sdt = settledAtStr != null ? DateTime.tryParse(settledAtStr) : null;
-
-          await db.into(db.loans).insertOnConflictUpdate(
-                LoansCompanion.insert(
-                  id: l['id'] is int ? Value(l['id']) : const Value.absent(),
-                  personId: l['personId'],
-                  type: l['type']?.toString() ?? 'lent',
-                  amountCents: l['amountCents'] ?? 0,
-                  accountId: l['accountId'],
-                  createdAt: cdt,
-                  dueDate: Value(ddt),
-                  reminderOption: Value(l['reminderOption']?.toString() ?? 'none'),
-                  note: Value(l['note']?.toString()),
-                  isSettled: Value(l['isSettled'] ?? false),
-                  settledAt: Value(sdt),
-                ),
-              );
+        // Restore milestones achieved if present
+        final rawMilestones = data['milestones'] as List? ?? [];
+        for (final m in rawMilestones) {
+          if (m is Map<String, dynamic> && m['milestoneKey'] != null) {
+            final key = m['milestoneKey'].toString();
+            final achievedAt = m['achievedAt']?.toString() ?? DateTime.now().toIso8601String();
+            final existing = await (db.select(db.milestonesAchieved)..where((tbl) => tbl.milestoneKey.equals(key))).getSingleOrNull();
+            if (existing == null) {
+              await db.into(db.milestonesAchieved).insert(
+                    MilestonesAchievedCompanion.insert(
+                      id: m['id'] is int ? Value(m['id']) : const Value.absent(),
+                      milestoneKey: key,
+                      achievedAt: achievedAt,
+                    ),
+                  );
+            }
+          }
         }
-      }
-
-      // Restore loan payments if present
-      final rawLoanPayments = data['loan_payments'] as List? ?? [];
-      for (final lp in rawLoanPayments) {
-        if (lp is Map<String, dynamic> && lp['loanId'] != null && lp['accountId'] != null) {
-          final paidAtStr = lp['paidAt']?.toString();
-          final pdt = paidAtStr != null ? DateTime.tryParse(paidAtStr) ?? DateTime.now() : DateTime.now();
-
-          await db.into(db.loanPayments).insertOnConflictUpdate(
-                LoanPaymentsCompanion.insert(
-                  id: lp['id'] is int ? Value(lp['id']) : const Value.absent(),
-                  loanId: lp['loanId'],
-                  amountCents: lp['amountCents'] ?? 0,
-                  accountId: lp['accountId'],
-                  paidAt: pdt,
-                  note: Value(lp['note']?.toString()),
-                ),
-              );
-        }
-      }
-    } else {
+      } else {
       // 2. External UUID-based Backup Import (e.g. Android MoneyManager / Ivy / Cashew)
       final accountUuidMap = <String, int>{};
       final categoryUuidMap = <String, int>{};
@@ -565,5 +680,6 @@ class CsvJsonExporter {
       transactionsCount: transactionsCreated,
       detectedCurrencyCode: detectedCurrency,
     );
-  }
+  });
+}
 }

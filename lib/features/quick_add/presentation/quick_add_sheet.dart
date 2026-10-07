@@ -1057,6 +1057,7 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
       child: Row(
         children: types.map((t) {
           final isSelected = _selectedType == t['key'];
+          final typeColor = AppColors.transactionTypeColor(t['key'] as String);
           return Expanded(
             child: GestureDetector(
               onTap: () {
@@ -1072,9 +1073,15 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
                 duration: const Duration(milliseconds: 180),
                 decoration: BoxDecoration(
                   color: isSelected
-                      ? (isDark ? Colors.white : const Color(0xFF18181B))
+                      ? typeColor.withValues(alpha: isDark ? 0.22 : 0.12)
                       : Colors.transparent,
                   borderRadius: BorderRadius.circular(20),
+                  border: isSelected
+                      ? Border.all(
+                          color: typeColor.withValues(alpha: isDark ? 0.40 : 0.25),
+                          width: 1.0,
+                        )
+                      : null,
                 ),
                 alignment: Alignment.center,
                 child: Text(
@@ -1083,7 +1090,7 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
                     fontSize: 13.5,
                     fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
                     color: isSelected
-                        ? (isDark ? const Color(0xFF18181B) : Colors.white)
+                        ? typeColor
                         : (isDark ? Colors.white60 : Colors.grey.shade600),
                   ),
                 ),

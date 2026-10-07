@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/constants/app_colors.dart';
+import '../../../core/services/widget_launch_service.dart';
 import '../../milestones/presentation/widgets/milestone_celebration_dialog.dart';
 import '../../milestones/providers/milestones_provider.dart';
 import '../../quick_add/presentation/quick_add_sheet.dart';
@@ -32,6 +33,13 @@ class DashboardScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    WidgetLaunchService.markAppReady();
+    final pendingType = WidgetLaunchService.consumePendingType();
+    if (pendingType != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        WidgetLaunchService.openQuickAdd(pendingType);
+      });
+    }
     final summaryAsync = ref.watch(dashboardSummaryProvider);
     final streakState = ref.watch(streakProvider).valueOrNull;
     final theme = Theme.of(context);

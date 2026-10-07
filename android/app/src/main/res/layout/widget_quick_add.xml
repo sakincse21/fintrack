@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center"
+    android:minHeight="48dp"
+    android:paddingStart="6dp"
+    android:paddingEnd="6dp"
+    android:paddingTop="5dp"
+    android:paddingBottom="5dp"
+    android:background="@drawable/widget_bg">
+
+    <!-- Expense Button (Coral Tint + Downward Arrow Icon) -->
+    <FrameLayout
+        android:id="@+id/btn_expense"
+        android:layout_width="0dp"
+        android:layout_weight="1"
+        android:layout_height="40dp"
+        android:layout_marginStart="3dp"
+        android:layout_marginEnd="3dp"
+        android:background="@drawable/btn_widget_expense_bg"
+        android:contentDescription="@string/widget_expense"
+        android:clickable="true"
+        android:focusable="true">
+
+        <ImageView
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_gravity="center"
+            android:src="@drawable/ic_widget_expense"
+            android:contentDescription="@string/widget_expense" />
+    </FrameLayout>
+
+    <!-- Income Button (Mint Tint + Upward Arrow Icon) -->
+    <FrameLayout
+        android:id="@+id/btn_income"
+        android:layout_width="0dp"
+        android:layout_weight="1"
+        android:layout_height="40dp"
+        android:layout_marginStart="3dp"
+        android:layout_marginEnd="3dp"
+        android:background="@drawable/btn_widget_income_bg"
+        android:contentDescription="@string/widget_income"
+        android:clickable="true"
+        android:focusable="true">
+
+        <ImageView
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_gravity="center"
+            android:src="@drawable/ic_widget_income"
+            android:contentDescription="@string/widget_income" />
+    </FrameLayout>
+
+    <!-- Transfer Button (Cobalt Tint + Swap Horizontal Icon) -->
+    <FrameLayout
+        android:id="@+id/btn_transfer"
+        android:layout_width="0dp"
+        android:layout_weight="1"
+        android:layout_height="40dp"
+        android:layout_marginStart="3dp"
+        android:layout_marginEnd="3dp"
+        android:background="@drawable/btn_widget_transfer_bg"
+        android:contentDescription="@string/widget_transfer"
+        android:clickable="true"
+        android:focusable="true">
+
+        <ImageView
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:layout_gravity="center"
+            android:src="@drawable/ic_widget_transfer"
+            android:contentDescription="@string/widget_transfer" />
+    </FrameLayout>
+
+</LinearLayout>

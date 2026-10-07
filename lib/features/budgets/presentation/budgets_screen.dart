@@ -1,4 +1,5 @@
 import 'package:drift/drift.dart' as drift;
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -352,6 +353,16 @@ class BudgetsScreen extends ConsumerWidget {
                     ),
                     const SizedBox(height: 16),
 
+                    // Budget Allocation Donut Chart (fl_chart)
+                    if (budgets.length >= 2) ...[
+                      _BudgetAllocationDonutCard(
+                        budgets: budgets,
+                        totalBudgetedCents: totalBudgeted,
+                        symbol: currency.symbol,
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+
                     const Text(
                       'Category Budgets',
                       style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
@@ -463,5 +474,192 @@ class BudgetsScreen extends ConsumerWidget {
         child: const Icon(Icons.add_rounded, color: Colors.white),
       ),
     );
+  }
+}
+
+class _BudgetAllocationDonutCard extends StatefulWidget {
+  final List<BudgetWithCategory> budgets;
+  final int totalBudgetedCents;
+  final String symbol;
+
+  const _BudgetAllocationDonutCard({
+    required this.budgets,
+    required this.totalBudgetedCents,
+    required this.symbol,
+  });
+
+  @override
+  State<_BudgetAllocationDonutCard> createState() => _BudgetAllocationDonutCardState();
+}
+
+class _BudgetAllocationDonutCardState extends State<_BudgetAllocationDonutCard> {
+  int _touchedIndex = -1;
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.budgets.length < 2 || widget.totalBudgetedCents <= 0) {
+      return const SizedBox.shrink();
+    }
+
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: isDark ? AppColors.darkSurface : AppColors.lightSurface,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: isDark ? AppColors.darkBorder : AppColors.lightBorder,
+          width: 1.0,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Budget Allocation',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: isDark ? AppColors.darkSurfaceElevated : AppColors.lightSurfaceElevated,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '${widget.budgets.length} Categories',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              SizedBox(
+                height: 130,
+                width: 130,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    RepaintBoundary(
+                      child: PieChart(
+                        PieChartData(
+                          pieTouchData: PieTouchData(
+                            touchCallback: (FlTouchEvent event, pieTouchResponse) {
+                              setState(() {
+                                if (!event.isInterestedForInteractions ||
+                                    pieTouchResponse == null ||
+                                    pieTouchResponse.touchedSection == null) {
+                                  _touchedIndex = -1;
+                                  return;
+                                }
+                                _touchedIndex = pieTouchResponse.touchedSection!.touchedSectionIndex;
+                              });
+                            },
+                          ),
+                          borderData: FlBorderData(show: false),
+                          sectionsSpace: 2.5,
+                          centerSpaceRadius: 38,
+                          sections: _buildSections(),
+                        ),
+                      ),
+                    ),
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Budgeted',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: isDark ? AppColors.darkTextMuted : AppColors.lightTextMuted,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        Text(
+                          CurrencyFormatter.formatCompact(widget.totalBudgetedCents, symbol: widget.symbol),
+                          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 18),
+              Expanded(
+                child: Column(
+                  children: widget.budgets.take(5).toList().asMap().entries.map((entry) {
+                    final index = entry.key;
+                    final item = entry.value;
+                    final cat = item.category;
+                    final color = Color(cat.colorValue);
+                    final pct = widget.totalBudgetedCents > 0
+                        ? (item.budget.amountCents / widget.totalBudgetedCents) * 100.0
+                        : 0.0;
+                    final isTouched = index == _touchedIndex;
+
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        children: [
+                          Icon(
+                            IconHelper.getIcon(cat.icon),
+                            size: 14,
+                            color: color,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              cat.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: isTouched ? FontWeight.w800 : FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            '${pct.toStringAsFixed(0)}%',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<PieChartSectionData> _buildSections() {
+    return widget.budgets.asMap().entries.map((entry) {
+      final idx = entry.key;
+      final b = entry.value;
+      final isTouched = idx == _touchedIndex;
+      final radius = isTouched ? 22.0 : 16.0;
+
+      return PieChartSectionData(
+        color: Color(b.category.colorValue),
+        value: b.budget.amountCents.toDouble(),
+        title: '',
+        radius: radius,
+      );
+    }).toList();
   }
 }

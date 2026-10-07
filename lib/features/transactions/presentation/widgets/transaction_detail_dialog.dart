@@ -25,14 +25,11 @@ class TransactionDetailDialog extends ConsumerWidget {
     final toAcc = item.toAccount;
 
     final isIncome = tx.type == 'income';
-    final isExpense = tx.type == 'expense';
     final isTransfer = tx.type == 'transfer';
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    final amountColor = isIncome
-        ? AppColors.income
-        : isExpense
-            ? AppColors.expense
-            : AppColors.transfer;
+    final amountColor = AppColors.transactionTypeColor(tx.type);
+    final typeTint = AppColors.transactionTypeTint(tx.type, isDark: isDark);
 
     return AlertDialog(
       titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 10),
@@ -42,9 +39,21 @@ class TransactionDetailDialog extends ConsumerWidget {
         children: [
           Row(
             children: [
-              Icon(
-                IconHelper.getIcon(cat?.icon ?? 'receipt_long'),
-                size: 22,
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: typeTint,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  isTransfer
+                      ? Icons.swap_horiz_rounded
+                      : IconHelper.getIcon(cat?.icon ?? (isIncome ? 'attach_money' : 'receipt_long')),
+                  size: 20,
+                  color: amountColor,
+                ),
               ),
               const SizedBox(width: 10),
               Text(

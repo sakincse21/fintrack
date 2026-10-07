@@ -15,7 +15,7 @@ import '../../features/splash/presentation/splash_screen.dart';
 import '../../features/subscriptions/presentation/subscriptions_screen.dart';
 import '../../features/transactions/presentation/transactions_screen.dart';
 
-final GlobalKey<NavigatorState> _rootNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'root');
+final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'root');
 final GlobalKey<NavigatorState> _dashboardNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'dashboard');
 final GlobalKey<NavigatorState> _transactionsNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'transactions');
 final GlobalKey<NavigatorState> _reportsNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'reports');
@@ -23,13 +23,13 @@ final GlobalKey<NavigatorState> _duesDebtsNavigatorKey = GlobalKey<NavigatorStat
 final GlobalKey<NavigatorState> _settingsNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'settings');
 
 final GoRouter appRouter = GoRouter(
-  navigatorKey: _rootNavigatorKey,
+  navigatorKey: rootNavigatorKey,
   initialLocation: '/splash',
   routes: [
     // Splash Route (Initial startup)
     GoRoute(
       path: '/splash',
-      parentNavigatorKey: _rootNavigatorKey,
+      parentNavigatorKey: rootNavigatorKey,
       pageBuilder: (context, state) => const NoTransitionPage(
         child: SplashScreen(),
       ),
@@ -111,27 +111,27 @@ final GoRouter appRouter = GoRouter(
     // Non-shell direct sub-routes
     GoRoute(
       path: '/goals',
-      parentNavigatorKey: _rootNavigatorKey,
+      parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => const GoalsScreen(),
     ),
     GoRoute(
       path: '/accounts',
-      parentNavigatorKey: _rootNavigatorKey,
+      parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => const AccountsScreen(),
     ),
     GoRoute(
       path: '/subscriptions',
-      parentNavigatorKey: _rootNavigatorKey,
+      parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => const SubscriptionsScreen(),
     ),
     GoRoute(
       path: '/budgets',
-      parentNavigatorKey: _rootNavigatorKey,
+      parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => const BudgetsScreen(),
     ),
     GoRoute(
       path: '/dues-debts/:id',
-      parentNavigatorKey: _rootNavigatorKey,
+      parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) {
         final id = int.tryParse(state.pathParameters['id'] ?? '') ?? 0;
         return LoanDetailScreen(loanId: id);
@@ -139,12 +139,13 @@ final GoRouter appRouter = GoRouter(
     ),
     GoRoute(
       path: '/add-transaction',
-      parentNavigatorKey: _rootNavigatorKey,
+      parentNavigatorKey: rootNavigatorKey,
       pageBuilder: (context, state) {
+        final initialType = state.uri.queryParameters['type'];
         return CustomTransitionPage(
-          child: const Scaffold(
+          child: Scaffold(
             body: SafeArea(
-              child: QuickAddSheet(),
+              child: QuickAddSheet(initialType: initialType),
             ),
           ),
           transitionsBuilder: (context, animation, secondaryAnimation, child) {

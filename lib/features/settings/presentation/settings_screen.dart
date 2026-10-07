@@ -10,6 +10,16 @@ import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/database_provider.dart';
 import '../../../core/utils/csv_json_export_import.dart';
+import '../../accounts/providers/accounts_provider.dart';
+import '../../budgets/providers/budgets_provider.dart';
+import '../../dashboard/providers/dashboard_provider.dart';
+import '../../goals/providers/goals_provider.dart';
+import '../../loans/providers/loans_provider.dart';
+import '../../milestones/providers/milestones_provider.dart';
+import '../../recurring/providers/recurring_provider.dart';
+import '../../reports/providers/reports_provider.dart';
+import '../../streaks/providers/streak_provider.dart';
+import '../../transactions/providers/transactions_provider.dart';
 import '../providers/settings_provider.dart';
 import 'category_manager_screen.dart';
 
@@ -28,6 +38,11 @@ class SettingsScreen extends ConsumerWidget {
       final people = await db.getAllPeople();
       final loans = await db.select(db.loans).get();
       final loanPayments = await db.select(db.loanPayments).get();
+      final recurring = await db.select(db.recurringRules).get();
+      final tags = await db.select(db.tags).get();
+      final streak = await (db.select(db.streakStates)..limit(1)).getSingleOrNull();
+      final milestones = await db.select(db.milestonesAchieved).get();
+      final currency = ref.read(currencyProvider);
 
       final jsonBackup = CsvJsonExporter.exportFullBackupJson(
         accounts: accounts.map((a) => a.toJson()).toList(),
@@ -39,6 +54,11 @@ class SettingsScreen extends ConsumerWidget {
         people: people.map((p) => p.toJson()).toList(),
         loans: loans.map((l) => l.toJson()).toList(),
         loanPayments: loanPayments.map((lp) => lp.toJson()).toList(),
+        recurringRules: recurring.map((r) => r.toJson()).toList(),
+        tags: tags.map((t) => t.toJson()).toList(),
+        streakState: streak?.toJson(),
+        milestones: milestones.map((m) => m.toJson()).toList(),
+        currencyCode: currency.code,
       );
 
       final tempDir = await getTemporaryDirectory();
@@ -116,6 +136,23 @@ class SettingsScreen extends ConsumerWidget {
                 );
                 ref.read(currencyProvider.notifier).setCurrency(matched);
               }
+
+              // Invalidate providers so all screens update with restored data
+              ref.invalidate(streakProvider);
+              ref.invalidate(milestoneProvider);
+              ref.invalidate(accountsListProvider);
+              ref.invalidate(accountsWithBalancesProvider);
+              ref.invalidate(filteredTransactionsProvider);
+              ref.invalidate(recentTransactionsProvider);
+              ref.invalidate(budgetsWithProgressProvider);
+              ref.invalidate(goalsListProvider);
+              ref.invalidate(activeRecurringRulesProvider);
+              ref.invalidate(fullAnalyticsProvider);
+              ref.invalidate(dashboardSummaryProvider);
+              ref.invalidate(activeLoansProvider);
+              ref.invalidate(settledLoansProvider);
+              ref.invalidate(loanSummaryProvider);
+              ref.invalidate(peopleListProvider);
 
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
@@ -239,34 +276,6 @@ class SettingsScreen extends ConsumerWidget {
           ),
         );
       },
-    );
-  }
-
-  void _confirmSeedDemoData(BuildContext context, WidgetRef ref) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Seed 3-Month Realistic Demo Data?'),
-        content: const Text(
-          'This will populate your database with accounts, transactions, scheduled bills, category budgets, and savings goals for testing and exploration.\n\nExisting data is preserved.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          ElevatedButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              final seeder = ref.read(sampleDataSeederProvider);
-              await seeder.seedRealisticDemoData();
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Realistic 3-month demo data generated!')),
-                );
-              }
-            },
-            child: const Text('Generate Demo Data'),
-          ),
-        ],
-      ),
     );
   }
 
@@ -438,28 +447,6 @@ class SettingsScreen extends ConsumerWidget {
                   },
                 ),
               ],
-            ),
-          ),
-          const SizedBox(height: 22),
-
-          // Section: Demo Data Explorer
-          const Text('TESTING & EXPLORATION', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: Colors.grey, letterSpacing: 0.5)),
-          const SizedBox(height: 10),
-          Card(
-            child: ListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              leading: const Icon(Icons.auto_awesome_rounded, size: 24),
-              title: const Text('Seed 3-Month Demo Data', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15.5)),
-              subtitle: const Text('Pre-fills realistic accounts, categories, charts, and budgets', style: TextStyle(fontSize: 13)),
-              trailing: ElevatedButton(
-                onPressed: () => _confirmSeedDemoData(context, ref),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primary,
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                ),
-                child: const Text('Seed Now', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-              ),
             ),
           ),
           const SizedBox(height: 22),

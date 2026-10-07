@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Widget Light Mode Colors -->
+    <color name="widget_bg">#FFFFFF</color>
+    <color name="widget_border">#E2E8F0</color>
+    <color name="widget_title">#0F172A</color>
+    <color name="widget_subtitle">#64748B</color>
+
+    <!-- Expense: Terracotta Coral with delicate tint -->
+    <color name="widget_expense_icon">#FF5B35</color>
+    <color name="widget_expense_bg">#FFF0ED</color>
+    <color name="widget_expense_border">#FFDCD4</color>
+
+    <!-- Income: Mint Green with delicate tint -->
+    <color name="widget_income_icon">#2EB872</color>
+    <color name="widget_income_bg">#EDFBF3</color>
+    <color name="widget_income_border">#D1F5E0</color>
+
+    <!-- Transfer: Cobalt Blue with delicate tint -->
+    <color name="widget_transfer_icon">#3B82F6</color>
+    <color name="widget_transfer_bg">#EFF6FF</color>
+    <color name="widget_transfer_border">#DBEAFE</color>
+</resources>
