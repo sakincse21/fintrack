@@ -288,24 +288,44 @@ class FullAnalyticsReport {
   });
 }
 
-// Compute full analytics reactive to database & filter changes
-final fullAnalyticsProvider = StreamProvider<FullAnalyticsReport>((ref) {
+// Compute full analytics reactive to database & filter changes (autoDispose when Stats tab is inactive)
+final fullAnalyticsProvider = StreamProvider.autoDispose<FullAnalyticsReport>((ref) {
   final db = ref.watch(databaseProvider);
   final filter = ref.watch(reportFilterProvider);
   final range = filter.effectiveRange;
 
-  // Watch transactions to ensure live updates
-  return db.watchRecentTransactions(limit: 1).asyncMap((_) async {
-    // 1. Fetch transactions within selected date range with active filters
-    final rangeTx = await db.getTransactionsForDateRange(
-      range.start,
-      range.end,
-      accountIds: filter.selectedAccountIds,
-      categoryIds: filter.selectedCategoryIds,
-      type: filter.selectedType,
-    );
-    final allAccounts = await db.getAllAccounts();
-    final allCategories = await db.getCategories();
+  // Watch transactions, accounts & categories for live updates
+  return db.watchDashboardTrigger().asyncMap((_) async {
+    final now = DateTime.now();
+    final sixMonthsStart = AppDateUtils.startOfMonth(DateTime(now.year, now.month - 5, 1));
+    final thisMonthEnd = AppDateUtils.endOfMonth(now);
+
+    // Run independent queries in parallel (replaces 12+ queries with 5 light queries)
+    final results = await Future.wait([
+      db.getTransactionsForDateRange(
+        range.start,
+        range.end,
+        accountIds: filter.selectedAccountIds,
+        categoryIds: filter.selectedCategoryIds,
+        type: filter.selectedType,
+      ),
+      db.getAllAccounts(),
+      db.select(db.categories).get(),
+      db.calculateAllAccountBalances(),
+      db.getTransactionFlowPointsForDateRange(
+        sixMonthsStart,
+        thisMonthEnd,
+        accountIds: filter.selectedAccountIds,
+        categoryIds: filter.selectedCategoryIds,
+        type: filter.selectedType,
+      ),
+    ]);
+
+    final rangeTx = results[0] as List<TransactionWithDetails>;
+    final allAccounts = results[1] as List<Account>;
+    final allCategories = results[2] as List<Category>;
+    final allBalances = results[3] as Map<int, int>;
+    final flowPoints = results[4] as List<({DateTime date, String type, int amountCents})>;
 
     final catMap = {for (var c in allCategories) c.id: c};
 
@@ -398,12 +418,12 @@ final fullAnalyticsProvider = StreamProvider<FullAnalyticsReport>((ref) {
           }
         }
 
-        final noteKey = tx.note.trim().isNotEmpty ? tx.note.trim() : (item.category?.name ?? 'Transfer');
-        merchantTotals[noteKey] = (merchantTotals[noteKey] ?? 0) + tx.amountCents;
-        merchantCounts[noteKey] = (merchantCounts[noteKey] ?? 0) + 1;
-        merchantCat[noteKey] = item.category;
-
         if (isTransferOnly) {
+          final noteKey = tx.note.trim().isNotEmpty ? tx.note.trim() : (item.category?.name ?? 'Transfer');
+          merchantTotals[noteKey] = (merchantTotals[noteKey] ?? 0) + tx.amountCents;
+          merchantCounts[noteKey] = (merchantCounts[noteKey] ?? 0) + 1;
+          merchantCat[noteKey] = item.category;
+
           final wd = tx.date.weekday;
           weekdaySpend[wd] = (weekdaySpend[wd] ?? 0) + tx.amountCents;
           if (tx.date.day <= 10) {
@@ -469,10 +489,9 @@ final fullAnalyticsProvider = StreamProvider<FullAnalyticsReport>((ref) {
     });
     topMerchantList.sort((a, b) => b.totalCents.compareTo(a.totalCents));
 
-    // Build Account breakdown list (using fast single SQL aggregation)
-    final allBalances = await db.calculateAllAccountBalances();
-    final targetAccounts = filter.accountId != null
-        ? allAccounts.where((a) => a.id == filter.accountId).toList()
+    // Build Account breakdown list (respecting multi-select account filter)
+    final targetAccounts = filter.selectedAccountIds.isNotEmpty
+        ? allAccounts.where((a) => filter.selectedAccountIds.contains(a.id)).toList()
         : allAccounts;
 
     final List<AccountBreakdownItem> accountBreakdownList = [];
@@ -504,90 +523,51 @@ final fullAnalyticsProvider = StreamProvider<FullAnalyticsReport>((ref) {
       TimeOfMonthSpendItem(period: 'Days 21-End', totalCents: lateMonthSpend),
     ];
 
-    // Build Monthly Trends for the past 6 months in parallel with filter
-    final now = DateTime.now();
-    final trendFutures = List.generate(6, (index) {
+    // Build Monthly Trends for the past 6 months from single lightweight query
+    final monthInc = <String, int>{};
+    final monthExp = <String, int>{};
+    final monthTrf = <String, int>{};
+
+    for (final p in flowPoints) {
+      final key = '${p.date.year}-${p.date.month}';
+      if (p.type == 'income') {
+        monthInc[key] = (monthInc[key] ?? 0) + p.amountCents;
+      } else if (p.type == 'expense') {
+        monthExp[key] = (monthExp[key] ?? 0) + p.amountCents;
+      } else if (p.type == 'transfer') {
+        monthTrf[key] = (monthTrf[key] ?? 0) + p.amountCents;
+      }
+    }
+
+    final trendPoints = List.generate(6, (index) {
       final monthTarget = DateTime(now.year, now.month - (5 - index), 1);
-      final mStart = AppDateUtils.startOfMonth(monthTarget);
-      final mEnd = AppDateUtils.endOfMonth(monthTarget);
+      final key = '${monthTarget.year}-${monthTarget.month}';
+      final mInc = monthInc[key] ?? 0;
+      final mExp = monthExp[key] ?? 0;
+      final mTrf = monthTrf[key] ?? 0;
+      final mNet = mInc - mExp;
+      final mRate = mInc > 0 ? ((mNet / mInc) * 100.0).clamp(-100.0, 100.0) : 0.0;
 
-      return db.getTransactionsForDateRange(
-        mStart,
-        mEnd,
-        accountIds: filter.selectedAccountIds,
-        categoryIds: filter.selectedCategoryIds,
-        type: filter.selectedType,
-      ).then((mTx) {
-        int mInc = 0;
-        int mExp = 0;
-        int mTrf = 0;
-        for (final t in mTx) {
-          if (t.transaction.type == 'income') {
-            mInc += t.transaction.amountCents;
-          } else if (t.transaction.type == 'expense') {
-            mExp += t.transaction.amountCents;
-          } else if (t.transaction.type == 'transfer') {
-            mTrf += t.transaction.amountCents;
-          }
-        }
-        final mNet = mInc - mExp;
-        final mRate = mInc > 0 ? ((mNet / mInc) * 100.0).clamp(-100.0, 100.0) : 0.0;
-
-        return MonthlyTrendPoint(
-          monthDate: monthTarget,
-          label: AppDateUtils.formatShortMonth(monthTarget),
-          incomeCents: mInc,
-          expenseCents: mExp,
-          transferCents: mTrf,
-          netCents: mNet,
-          savingsRate: mRate,
-        );
-      });
+      return MonthlyTrendPoint(
+        monthDate: monthTarget,
+        label: AppDateUtils.formatShortMonth(monthTarget),
+        incomeCents: mInc,
+        expenseCents: mExp,
+        transferCents: mTrf,
+        netCents: mNet,
+        savingsRate: mRate,
+      );
     });
 
-    final trendPoints = await Future.wait(trendFutures);
-
-    // Month-over-Month Comparison (This month vs Last month in parallel with filter)
-    final thisMonthStart = AppDateUtils.startOfMonth(now);
-    final thisMonthEnd = AppDateUtils.endOfMonth(now);
-    final lastMonthStart = AppDateUtils.startOfMonth(DateTime(now.year, now.month - 1, 1));
-    final lastMonthEnd = AppDateUtils.endOfMonth(DateTime(now.year, now.month - 1, 1));
-
-    final momResults = await Future.wait([
-      db.getTransactionsForDateRange(
-        thisMonthStart,
-        thisMonthEnd,
-        accountIds: filter.selectedAccountIds,
-        categoryIds: filter.selectedCategoryIds,
-        type: filter.selectedType,
-      ),
-      db.getTransactionsForDateRange(
-        lastMonthStart,
-        lastMonthEnd,
-        accountIds: filter.selectedAccountIds,
-        categoryIds: filter.selectedCategoryIds,
-        type: filter.selectedType,
-      ),
-    ]);
-
-    final thisMonthTx = momResults[0];
-    final lastMonthTx = momResults[1];
-
-    int curInc = 0, curExp = 0, lastInc = 0, lastExp = 0;
-    for (final t in thisMonthTx) {
-      if (t.transaction.type == 'income') curInc += t.transaction.amountCents;
-      if (t.transaction.type == 'expense') curExp += t.transaction.amountCents;
-    }
-    for (final t in lastMonthTx) {
-      if (t.transaction.type == 'income') lastInc += t.transaction.amountCents;
-      if (t.transaction.type == 'expense') lastExp += t.transaction.amountCents;
-    }
+    // Month-over-Month Comparison derived directly from the last 2 points
+    final curPoint = trendPoints[5];
+    final lastPoint = trendPoints[4];
 
     final mom = MonthOverMonthComparison(
-      currentMonthIncomeCents: curInc,
-      currentMonthExpenseCents: curExp,
-      lastMonthIncomeCents: lastInc,
-      lastMonthExpenseCents: lastExp,
+      currentMonthIncomeCents: curPoint.incomeCents,
+      currentMonthExpenseCents: curPoint.expenseCents,
+      lastMonthIncomeCents: lastPoint.incomeCents,
+      lastMonthExpenseCents: lastPoint.expenseCents,
     );
 
     return FullAnalyticsReport(

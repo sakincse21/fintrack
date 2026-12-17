@@ -72,9 +72,10 @@ class AccountsScreen extends ConsumerWidget {
                   const SizedBox(height: 12),
                   TextField(
                     controller: balanceController,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
                     decoration: InputDecoration(
                       labelText: 'Initial Balance (${currency.symbol})',
+                      hintText: 'e.g. 500.00 or -250.00',
                       prefixText: '${currency.symbol} ',
                     ),
                   ),
@@ -100,7 +101,11 @@ class AccountsScreen extends ConsumerWidget {
               ElevatedButton(
                 onPressed: () async {
                   final name = nameController.text.trim();
-                  final balCents = CurrencyFormatter.parseAmountToCents(balanceController.text) ?? 0;
+                  final balCents = CurrencyFormatter.parseAmountToCents(
+                        balanceController.text,
+                        allowNegative: true,
+                      ) ??
+                      0;
 
                   if (name.isEmpty) {
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -137,7 +142,10 @@ class AccountsScreen extends ConsumerWidget {
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      nameController.dispose();
+      balanceController.dispose();
+    });
   }
 
   void _showTransferDialog(BuildContext context, WidgetRef ref, List<AccountWithBalance> accounts) {
@@ -224,9 +232,9 @@ class AccountsScreen extends ConsumerWidget {
               ElevatedButton(
                 onPressed: () async {
                   final cents = CurrencyFormatter.parseAmountToCents(amountController.text);
-                  if (cents == null || cents <= 0) {
+                  if (cents == null || cents <= 0 || toAccountId == 0 || toAccountId == fromAccountId) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Please enter a valid amount')),
+                      const SnackBar(content: Text('Please enter a valid amount and destination account')),
                     );
                     return;
                   }
@@ -249,7 +257,10 @@ class AccountsScreen extends ConsumerWidget {
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      amountController.dispose();
+      noteController.dispose();
+    });
   }
 
   @override

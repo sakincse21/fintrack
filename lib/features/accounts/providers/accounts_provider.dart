@@ -36,14 +36,10 @@ class NetWorthSummary {
 
 final accountsWithBalancesProvider = StreamProvider<List<AccountWithBalance>>((ref) {
   final db = ref.watch(databaseProvider);
-  return db.watchAllAccounts().asyncMap((accounts) async {
-    final balances = await db.calculateAllAccountBalances();
-    return accounts.map((acc) {
-      return AccountWithBalance(
-        account: acc,
-        balanceCents: balances[acc.id] ?? acc.initialBalanceCents,
-      );
-    }).toList();
+  return db.watchAccountsWithBalances().map((rows) {
+    return rows
+        .map((r) => AccountWithBalance(account: r.account, balanceCents: r.balanceCents))
+        .toList();
   });
 });
 

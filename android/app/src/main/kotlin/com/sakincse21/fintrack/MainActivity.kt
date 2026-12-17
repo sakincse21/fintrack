@@ -1,4 +1,4 @@
-package com.fintrack.app.fintrack
+package com.sakincse21.fintrack
 
 import android.content.Intent
 import android.os.Bundle

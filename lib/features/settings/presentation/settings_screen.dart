@@ -29,7 +29,7 @@ class SettingsScreen extends ConsumerWidget {
   Future<void> _exportFullBackup(BuildContext context, WidgetRef ref) async {
     try {
       final db = ref.read(databaseProvider);
-      final accounts = await db.getAllAccounts();
+      final accounts = await db.getAllAccounts(includeArchived: true);
       final categories = await db.getCategories();
       final transactions = await db.select(db.transactions).get();
       final budgets = await db.select(db.budgets).get();
@@ -257,7 +257,7 @@ class SettingsScreen extends ConsumerWidget {
                 ),
                 ListTile(
                   leading: const Icon(Icons.dark_mode_outlined),
-                  title: const Text('Dark (Paylix Obsidian)'),
+                  title: const Text('Dark (Warm Espresso)'),
                   onTap: () {
                     ref.read(themeModeProvider.notifier).setThemeMode(ThemeMode.dark);
                     Navigator.pop(ctx);
@@ -451,8 +451,8 @@ class SettingsScreen extends ConsumerWidget {
           ),
           const SizedBox(height: 22),
 
-          // Section: Monetization / AdMob Information
-          const Text('MONETIZATION & ADS', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: Colors.grey, letterSpacing: 0.5)),
+          // Section: Privacy & Philosophy
+          const Text('PRIVACY & PHILOSOPHY', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: Colors.grey, letterSpacing: 0.5)),
           const SizedBox(height: 10),
           Card(
             child: Padding(
@@ -464,12 +464,12 @@ class SettingsScreen extends ConsumerWidget {
                     children: [
                       Icon(Icons.verified_user_outlined, size: 20),
                       SizedBox(width: 10),
-                      Text('All Features Unlocked (Single Tier)', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                      Text('100% Local-First & Ad-Free', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
                     ],
                   ),
                   const SizedBox(height: 8),
                   const Text(
-                    'FinTrack is 100% free and offline. Non-intrusive banner ads help support active maintenance without interrupting transaction logging or locking core capabilities.',
+                    'FinTrack stores all financial data exclusively on your device with zero cloud trackers, zero ads, and instant offline performance.',
                     style: TextStyle(fontSize: 13.5, color: Colors.grey),
                   ),
                 ],

@@ -22,10 +22,8 @@ dependencies:
   share_plus: ^10.1.4
   file_picker: ^8.3.7
   csv: ^6.0.0
-  image_picker: ^1.1.2
   flutter_local_notifications: ^18.0.1
   shared_preferences: ^2.3.5
-  google_fonts: ^6.2.1
   flutter_native_contact_picker: ^0.0.12
 dev_dependencies:
   flutter_test:
@@ -45,3 +43,16 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icon/
+  fonts:
+    - family: PlusJakartaSans
+      fonts:
+        - asset: assets/fonts/PlusJakartaSans-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/PlusJakartaSans-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/PlusJakartaSans-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/PlusJakartaSans-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/PlusJakartaSans-ExtraBold.ttf
+          weight: 800

@@ -1,9 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../core/constants/app_colors.dart';
 import '../quick_add/presentation/quick_add_sheet.dart';
 
-class ScaffoldWithNavBar extends StatelessWidget {
+/// Tracks the currently visible shell tab index (null until shell builds).
+/// Used so heavy off-screen analytics pause automatically when not on Stats tab.
+final activeShellTabProvider = StateProvider<int?>((ref) => null);
+
+class ScaffoldWithNavBar extends ConsumerWidget {
   final StatefulNavigationShell navigationShell;
 
   const ScaffoldWithNavBar({
@@ -11,7 +16,8 @@ class ScaffoldWithNavBar extends StatelessWidget {
     required this.navigationShell,
   });
 
-  void _onTap(BuildContext context, int index) {
+  void _onTap(WidgetRef ref, int index) {
+    ref.read(activeShellTabProvider.notifier).state = index;
     navigationShell.goBranch(
       index,
       initialLocation: index == navigationShell.currentIndex,
@@ -19,8 +25,14 @@ class ScaffoldWithNavBar extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final trackedTab = ref.watch(activeShellTabProvider);
+    if (trackedTab != navigationShell.currentIndex) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        ref.read(activeShellTabProvider.notifier).state = navigationShell.currentIndex;
+      });
+    }
 
     return Scaffold(
       body: navigationShell,
@@ -35,7 +47,7 @@ class ScaffoldWithNavBar extends StatelessWidget {
         ),
         child: NavigationBar(
           selectedIndex: navigationShell.currentIndex,
-          onDestinationSelected: (index) => _onTap(context, index),
+          onDestinationSelected: (index) => _onTap(ref, index),
           indicatorColor: AppColors.primary.withValues(alpha: 0.16),
           backgroundColor: isDark ? AppColors.darkSurface : AppColors.lightSurface,
           elevation: 0,

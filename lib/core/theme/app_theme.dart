@@ -1,15 +1,22 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import '../constants/app_colors.dart';
 
 class AppTheme {
-  // Dark Theme (VittaFinance Warm Espresso)
-  static ThemeData get darkTheme {
-    final baseTextTheme = GoogleFonts.plusJakartaSansTextTheme(ThemeData.dark().textTheme);
+  static const String fontFamily = 'PlusJakartaSans';
+
+  // Dark Theme (VittaFinance Warm Espresso) - cached once
+  static final ThemeData darkTheme = _buildDarkTheme();
+
+  // Light Theme (VittaFinance Warm Sand & Pure White) - cached once
+  static final ThemeData lightTheme = _buildLightTheme();
+
+  static ThemeData _buildDarkTheme() {
+    final baseTextTheme = ThemeData.dark().textTheme.apply(fontFamily: fontFamily);
 
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
+      fontFamily: fontFamily,
       scaffoldBackgroundColor: AppColors.darkBackground,
       colorScheme: const ColorScheme.dark(
         primary: AppColors.primary,
@@ -79,18 +86,19 @@ class AppTheme {
           fontWeight: FontWeight.w600,
         ),
       ),
-      appBarTheme: AppBarTheme(
+      appBarTheme: const AppBarTheme(
         backgroundColor: AppColors.darkBackground,
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
-        titleTextStyle: GoogleFonts.plusJakartaSans(
+        titleTextStyle: TextStyle(
+          fontFamily: fontFamily,
           color: AppColors.darkTextPrimary,
           fontSize: 22,
           fontWeight: FontWeight.w800,
           letterSpacing: -0.4,
         ),
-        iconTheme: const IconThemeData(color: AppColors.darkTextPrimary, size: 22),
+        iconTheme: IconThemeData(color: AppColors.darkTextPrimary, size: 22),
       ),
       cardTheme: CardThemeData(
         color: AppColors.darkSurface,
@@ -108,7 +116,7 @@ class AppTheme {
           elevation: 0,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
-          textStyle: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w700, fontSize: 16),
+          textStyle: const TextStyle(fontFamily: fontFamily, fontWeight: FontWeight.w700, fontSize: 16),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
@@ -117,20 +125,20 @@ class AppTheme {
           side: const BorderSide(color: AppColors.darkBorder),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-          textStyle: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w600, fontSize: 16),
+          textStyle: const TextStyle(fontFamily: fontFamily, fontWeight: FontWeight.w600, fontSize: 16),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: AppColors.primaryLight,
-          textStyle: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w700, fontSize: 15),
+          textStyle: const TextStyle(fontFamily: fontFamily, fontWeight: FontWeight.w700, fontSize: 15),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: AppColors.darkSurfaceElevated,
-        hintStyle: GoogleFonts.plusJakartaSans(color: AppColors.darkTextMuted, fontSize: 15),
-        labelStyle: GoogleFonts.plusJakartaSans(color: AppColors.darkTextSecondary, fontSize: 15),
+        hintStyle: const TextStyle(fontFamily: fontFamily, color: AppColors.darkTextMuted, fontSize: 15),
+        labelStyle: const TextStyle(fontFamily: fontFamily, color: AppColors.darkTextSecondary, fontSize: 15),
         contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
@@ -168,13 +176,13 @@ class AppTheme {
     );
   }
 
-  // Light Theme (VittaFinance Warm Sand & Pure White)
-  static ThemeData get lightTheme {
-    final baseTextTheme = GoogleFonts.plusJakartaSansTextTheme(ThemeData.light().textTheme);
+  static ThemeData _buildLightTheme() {
+    final baseTextTheme = ThemeData.light().textTheme.apply(fontFamily: fontFamily);
 
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.light,
+      fontFamily: fontFamily,
       scaffoldBackgroundColor: AppColors.lightBackground,
       colorScheme: const ColorScheme.light(
         primary: AppColors.primary,
@@ -244,18 +252,19 @@ class AppTheme {
           fontWeight: FontWeight.w600,
         ),
       ),
-      appBarTheme: AppBarTheme(
+      appBarTheme: const AppBarTheme(
         backgroundColor: AppColors.lightBackground,
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
-        titleTextStyle: GoogleFonts.plusJakartaSans(
+        titleTextStyle: TextStyle(
+          fontFamily: fontFamily,
           color: AppColors.lightTextPrimary,
           fontSize: 22,
           fontWeight: FontWeight.w800,
           letterSpacing: -0.4,
         ),
-        iconTheme: const IconThemeData(color: AppColors.lightTextPrimary, size: 22),
+        iconTheme: IconThemeData(color: AppColors.lightTextPrimary, size: 22),
       ),
       cardTheme: CardThemeData(
         color: AppColors.lightSurface,
@@ -273,7 +282,7 @@ class AppTheme {
           elevation: 0,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
-          textStyle: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w700, fontSize: 16),
+          textStyle: const TextStyle(fontFamily: fontFamily, fontWeight: FontWeight.w700, fontSize: 16),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
@@ -282,20 +291,20 @@ class AppTheme {
           side: const BorderSide(color: AppColors.lightBorder),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-          textStyle: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w600, fontSize: 16),
+          textStyle: const TextStyle(fontFamily: fontFamily, fontWeight: FontWeight.w600, fontSize: 16),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: AppColors.primary,
-          textStyle: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w700, fontSize: 15),
+          textStyle: const TextStyle(fontFamily: fontFamily, fontWeight: FontWeight.w700, fontSize: 15),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: AppColors.lightSurfaceElevated,
-        hintStyle: GoogleFonts.plusJakartaSans(color: AppColors.lightTextMuted, fontSize: 15),
-        labelStyle: GoogleFonts.plusJakartaSans(color: AppColors.lightTextSecondary, fontSize: 15),
+        hintStyle: const TextStyle(fontFamily: fontFamily, color: AppColors.lightTextMuted, fontSize: 15),
+        labelStyle: const TextStyle(fontFamily: fontFamily, color: AppColors.lightTextSecondary, fontSize: 15),
         contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),

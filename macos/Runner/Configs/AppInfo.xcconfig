@@ -8,7 +8,7 @@
 PRODUCT_NAME = fintrack
 
 // The application's bundle identifier
-PRODUCT_BUNDLE_IDENTIFIER = com.fintrack.app.fintrack
+PRODUCT_BUNDLE_IDENTIFIER = com.sakincse21.fintrack
 
 // The copyright displayed in application information
 PRODUCT_COPYRIGHT = Copyright © 2026 com.fintrack.app. All rights reserved.

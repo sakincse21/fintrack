@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/default_categories.dart';
 import '../../../../core/providers/database_provider.dart';
 import '../../../../core/utils/currency_formatter.dart';
+import '../../../../core/utils/date_utils.dart';
 import '../../../settings/providers/settings_provider.dart';
 import '../../../transactions/presentation/widgets/transaction_detail_dialog.dart';
 import '../../../transactions/providers/transactions_provider.dart';
@@ -183,7 +183,7 @@ class RecentTransactionsCard extends ConsumerWidget {
                       subtitle: Padding(
                         padding: const EdgeInsets.only(top: 2),
                         child: Text(
-                          '${DateFormat('MMM d, h:mm a').format(tx.date)} • ${account.name}${isTransfer && tx.feeCents > 0 ? ' • Fee: ${CurrencyFormatter.formatCents(tx.feeCents, symbol: currency.symbol)}' : ''}',
+                          '${AppDateUtils.formatShortDate(tx.date)} • ${account.name}${isTransfer && tx.feeCents > 0 ? ' • Fee: ${CurrencyFormatter.formatCents(tx.feeCents, symbol: currency.symbol)}' : ''}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -207,7 +207,7 @@ class RecentTransactionsCard extends ConsumerWidget {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            DateFormat('h:mm a').format(tx.date),
+                            AppDateUtils.formatTime(tx.date),
                             style: TextStyle(
                               fontSize: 11,
                               color: isDark ? AppColors.darkTextMuted : AppColors.lightTextMuted,

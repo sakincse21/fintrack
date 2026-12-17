@@ -234,6 +234,7 @@ class CsvJsonExporter {
                     initialBalanceCents: Value(a['initialBalanceCents'] ?? 0),
                     currency: Value(a['currency']?.toString() ?? 'USD'),
                     icon: Value(a['icon']?.toString() ?? 'account_balance'),
+                    isArchived: Value(a['isArchived'] ?? false),
                   ),
                 );
             accountsCreated++;
@@ -249,6 +250,7 @@ class CsvJsonExporter {
                     type: c['type']?.toString() ?? 'expense',
                     colorValue: Value(c['colorValue'] ?? 0xFF10B981),
                     icon: Value(c['icon']?.toString() ?? 'category'),
+                    parentId: Value(c['parentId'] is int ? c['parentId'] as int : null),
                     isDefault: Value(c['isDefault'] ?? false),
                   ),
                 );
@@ -559,6 +561,22 @@ class CsvJsonExporter {
         }
       }
 
+      // Infer category types from transactions in external backup
+      final rawTransactions = data['transactions'] as List? ?? [];
+      final externalCatIncomeCount = <String, int>{};
+      final externalCatExpenseCount = <String, int>{};
+      for (final tx in rawTransactions) {
+        if (tx is Map && tx['categoryId'] != null) {
+          final cid = tx['categoryId'].toString();
+          final rawType = (tx['type'] ?? 'EXPENSE').toString().toUpperCase();
+          if (rawType == 'INCOME') {
+            externalCatIncomeCount[cid] = (externalCatIncomeCount[cid] ?? 0) + 1;
+          } else if (rawType == 'EXPENSE') {
+            externalCatExpenseCount[cid] = (externalCatExpenseCount[cid] ?? 0) + 1;
+          }
+        }
+      }
+
       // Categories
       final rawCategories = data['categories'] as List? ?? [];
       for (final cat in rawCategories) {
@@ -566,6 +584,9 @@ class CsvJsonExporter {
           final uuid = cat['id']?.toString() ?? '';
           final name = cat['name']?.toString().trim() ?? 'Category';
           final lowerName = name.toLowerCase();
+          final inferredType = (externalCatIncomeCount[uuid] ?? 0) > (externalCatExpenseCount[uuid] ?? 0)
+              ? 'income'
+              : 'expense';
 
           final colorRaw = cat['color'];
           int colorVal = 0xFF10B981;
@@ -600,7 +621,7 @@ class CsvJsonExporter {
             final newId = await db.into(db.categories).insert(
                   CategoriesCompanion.insert(
                     name: name,
-                    type: 'expense',
+                    type: inferredType,
                     colorValue: Value(colorVal),
                     icon: Value(mappedIcon),
                     isDefault: const Value(false),
@@ -610,7 +631,7 @@ class CsvJsonExporter {
             existingCategories.add(Category(
               id: newId,
               name: name,
-              type: 'expense',
+              type: inferredType,
               colorValue: colorVal,
               icon: mappedIcon,
               isDefault: false,
@@ -621,7 +642,6 @@ class CsvJsonExporter {
       }
 
       // Transactions
-      final rawTransactions = data['transactions'] as List? ?? [];
       final defaultAccountId = accountUuidMap.values.isNotEmpty
           ? accountUuidMap.values.first
           : (existingAccounts.isNotEmpty ? existingAccounts.first.id : 1);

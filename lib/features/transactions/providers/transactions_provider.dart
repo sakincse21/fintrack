@@ -22,6 +22,7 @@ class TransactionFilterState {
   final Set<String> selectedTypes; // Multi-select types ('expense', 'income', 'transfer')
   final String searchQuery;
   final String? tag;
+  final bool recurringOnly;
   final TransactionSortBy sortBy;
 
   const TransactionFilterState({
@@ -33,6 +34,7 @@ class TransactionFilterState {
     this.selectedTypes = const {},
     this.searchQuery = '',
     this.tag,
+    this.recurringOnly = false,
     this.sortBy = TransactionSortBy.dateDesc,
   });
 
@@ -47,6 +49,7 @@ class TransactionFilterState {
     if (selectedCategoryIds.isNotEmpty) count += selectedCategoryIds.length;
     if (tag != null && tag!.isNotEmpty) count++;
     if (searchQuery.isNotEmpty) count++;
+    if (recurringOnly) count++;
     if (sortBy != TransactionSortBy.dateDesc) count++;
     return count;
   }
@@ -60,6 +63,7 @@ class TransactionFilterState {
     Set<String>? selectedTypes,
     String? searchQuery,
     String? tag,
+    bool? recurringOnly,
     TransactionSortBy? sortBy,
     bool clearAccount = false,
     bool clearCategories = false,
@@ -75,6 +79,7 @@ class TransactionFilterState {
       selectedTypes: clearTypes ? const {} : (selectedTypes ?? this.selectedTypes),
       searchQuery: searchQuery ?? this.searchQuery,
       tag: clearTag ? null : (tag ?? this.tag),
+      recurringOnly: recurringOnly ?? this.recurringOnly,
       sortBy: sortBy ?? this.sortBy,
     );
   }
@@ -128,19 +133,30 @@ class TransactionFilterNotifier extends StateNotifier<TransactionFilterState> {
     } else {
       current.add(type);
     }
-    state = state.copyWith(selectedTypes: current);
+    state = state.copyWith(selectedTypes: current, recurringOnly: false);
   }
 
   void setType(String type) {
     if (type == 'all') {
       clearTypes();
     } else {
-      state = state.copyWith(selectedTypes: {type});
+      state = state.copyWith(selectedTypes: {type}, recurringOnly: false);
     }
   }
 
   void clearTypes() {
-    state = state.copyWith(clearTypes: true);
+    state = state.copyWith(clearTypes: true, recurringOnly: false);
+  }
+
+  void setRecurringOnly(bool value) {
+    state = state.copyWith(
+      recurringOnly: value,
+      clearTypes: value,
+    );
+  }
+
+  void toggleRecurringOnly() {
+    setRecurringOnly(!state.recurringOnly);
   }
 
   void setSearch(String query) {
@@ -169,13 +185,55 @@ final transactionFilterProvider =
   return TransactionFilterNotifier();
 });
 
+final transactionPageLimitProvider = StateProvider<int>((ref) {
+  ref.watch(transactionFilterProvider);
+  return 60;
+});
+
 final categoriesListFilterProvider = StreamProvider<List<Category>>((ref) {
   final db = ref.watch(databaseProvider);
   return db.watchCategories();
 });
 
+final categoriesByTypeProvider = StreamProvider.family<List<Category>, String>((ref, type) {
+  final db = ref.watch(databaseProvider);
+  return db.watchCategories(type: type);
+});
+
+final merchantRulesCacheProvider =
+    StreamProvider<List<({String keyword, int categoryId, String categoryType})>>((ref) {
+  final db = ref.watch(databaseProvider);
+  return db.watchMerchantRulesWithCategory();
+});
+
 final filteredTransactionsProvider =
     StreamProvider<List<TransactionWithDetails>>((ref) {
+  final db = ref.watch(databaseProvider);
+  final filter = ref.watch(transactionFilterProvider);
+  final limit = ref.watch(transactionPageLimitProvider);
+
+  final range = DateRange.fromFilter(
+    filter.dateRangeFilter,
+    customStart: filter.customStartDate,
+    customEnd: filter.customEndDate,
+  );
+
+  return db.watchTransactionsFiltered(
+    startDate: filter.dateRangeFilter != DateRangeFilter.allTime ? range.start : null,
+    endDate: filter.dateRangeFilter != DateRangeFilter.allTime ? range.end : null,
+    accountId: filter.accountId,
+    categoryIds: filter.selectedCategoryIds,
+    types: filter.selectedTypes,
+    searchQuery: filter.searchQuery,
+    tag: filter.tag,
+    recurringOnly: filter.recurringOnly,
+    sortBy: filter.sortBy.name,
+    limit: limit,
+  );
+});
+
+final filteredTransactionsTotalsProvider =
+    StreamProvider<({int count, int incomeCents, int expenseCents})>((ref) {
   final db = ref.watch(databaseProvider);
   final filter = ref.watch(transactionFilterProvider);
 
@@ -185,42 +243,16 @@ final filteredTransactionsProvider =
     customEnd: filter.customEndDate,
   );
 
-  return db
-      .watchTransactionsFiltered(
-        startDate: filter.dateRangeFilter != DateRangeFilter.allTime ? range.start : null,
-        endDate: filter.dateRangeFilter != DateRangeFilter.allTime ? range.end : null,
-        accountId: filter.accountId,
-        categoryIds: filter.selectedCategoryIds,
-        types: filter.selectedTypes,
-        searchQuery: filter.searchQuery,
-        tag: filter.tag,
-      )
-      .map((list) {
-        final sorted = List<TransactionWithDetails>.from(list);
-        switch (filter.sortBy) {
-          case TransactionSortBy.dateDesc:
-            sorted.sort((a, b) {
-              final cmp = b.transaction.date.compareTo(a.transaction.date);
-              if (cmp != 0) return cmp;
-              return b.transaction.id.compareTo(a.transaction.id);
-            });
-            break;
-          case TransactionSortBy.dateAsc:
-            sorted.sort((a, b) {
-              final cmp = a.transaction.date.compareTo(b.transaction.date);
-              if (cmp != 0) return cmp;
-              return a.transaction.id.compareTo(b.transaction.id);
-            });
-            break;
-          case TransactionSortBy.amountDesc:
-            sorted.sort((a, b) => b.transaction.amountCents.compareTo(a.transaction.amountCents));
-            break;
-          case TransactionSortBy.amountAsc:
-            sorted.sort((a, b) => a.transaction.amountCents.compareTo(b.transaction.amountCents));
-            break;
-        }
-        return sorted;
-      });
+  return db.watchFilteredTransactionTotals(
+    startDate: filter.dateRangeFilter != DateRangeFilter.allTime ? range.start : null,
+    endDate: filter.dateRangeFilter != DateRangeFilter.allTime ? range.end : null,
+    accountId: filter.accountId,
+    categoryIds: filter.selectedCategoryIds,
+    types: filter.selectedTypes,
+    searchQuery: filter.searchQuery,
+    tag: filter.tag,
+    recurringOnly: filter.recurringOnly,
+  );
 });
 
 final recentTransactionsProvider =

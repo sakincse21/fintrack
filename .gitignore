@@ -44,5 +44,11 @@ app.*.map.json
 /android/app/profile
 /android/app/release
 
+# Motion Graphics
+motion-graphics/node_modules/
+motion-graphics/venv/
+motion-graphics/out/*.mp4
+
 # Widget Preview related
 .widget_preview/
+motion-graphics/

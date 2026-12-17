@@ -10,6 +10,7 @@ import '../../../core/constants/default_categories.dart';
 import '../../../core/utils/currency_formatter.dart';
 import '../../../core/utils/date_utils.dart';
 import '../../accounts/providers/accounts_provider.dart';
+import '../../navigation/scaffold_with_navbar.dart';
 import '../../settings/providers/settings_provider.dart';
 import '../../transactions/providers/transactions_provider.dart';
 import '../providers/reports_provider.dart';
@@ -24,6 +25,7 @@ class ReportsScreen extends ConsumerStatefulWidget {
 class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   int _selectedCategoryTouchedIndex = -1;
   bool _showFilterBar = false;
+  AsyncValue<FullAnalyticsReport>? _cachedReportAsync;
 
   void _shareReportSummary(FullAnalyticsReport report, String symbol) {
     final rangeText = report.dateRange.label;
@@ -82,7 +84,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final reportAsync = ref.watch(fullAnalyticsProvider);
+    final activeTab = ref.watch(activeShellTabProvider);
+    final isReportsActive = activeTab == null || activeTab == 2;
+    final reportAsync = isReportsActive
+        ? ref.watch(fullAnalyticsProvider)
+        : (_cachedReportAsync ?? const AsyncValue<FullAnalyticsReport>.loading());
+    if (isReportsActive && reportAsync.hasValue) {
+      _cachedReportAsync = reportAsync;
+    }
     final filter = ref.watch(reportFilterProvider);
     final filterNotifier = ref.read(reportFilterProvider.notifier);
     final accountsAsync = ref.watch(accountsListProvider);

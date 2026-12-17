@@ -2,7 +2,9 @@ import 'package:intl/intl.dart';
 
 class AppDateUtils {
   static final DateFormat _dayFormat = DateFormat('EEE, MMM d, yyyy');
+  static final DateFormat _groupDayFormat = DateFormat('EEE, MMM d');
   static final DateFormat _shortDayFormat = DateFormat('MMM d');
+  static final DateFormat _shortDayNumericFormat = DateFormat('d MMM, yyyy');
   static final DateFormat _monthYearFormat = DateFormat('MMMM yyyy');
   static final DateFormat _shortMonthFormat = DateFormat('MMM yy');
   static final DateFormat _timeFormat = DateFormat('h:mm a');
@@ -12,6 +14,37 @@ class AppDateUtils {
   static String formatMonthYear(DateTime date) => _monthYearFormat.format(date);
   static String formatShortMonth(DateTime date) => _shortMonthFormat.format(date);
   static String formatTime(DateTime date) => _timeFormat.format(date);
+
+  /// Formats a calendar group header ('TODAY', 'YESTERDAY', or 'MON, SEP 15' / 'MON, SEP 15, 2025')
+  static String formatGroupHeader(DateTime date, DateTime now) {
+    final today = DateTime(now.year, now.month, now.day);
+    final yesterday = today.subtract(const Duration(days: 1));
+    final itemDate = DateTime(date.year, date.month, date.day);
+
+    if (itemDate.isAtSameMomentAs(today)) return 'TODAY';
+    if (itemDate.isAtSameMomentAs(yesterday)) return 'YESTERDAY';
+    if (date.year != now.year) {
+      return _dayFormat.format(date).toUpperCase();
+    }
+    return _groupDayFormat.format(date).toUpperCase();
+  }
+
+  /// Formats a friendly date + time label ('Today · 2:30 PM', 'Yesterday · 2:30 PM', '15 Sep, 2026 · 2:30 PM')
+  static String formatDisplayDateTime(DateTime date) {
+    final timeStr = _timeFormat.format(date);
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final target = DateTime(date.year, date.month, date.day);
+    final diff = target.difference(today).inDays;
+
+    if (diff == 0) {
+      return 'Today · $timeStr';
+    } else if (diff == -1) {
+      return 'Yesterday · $timeStr';
+    } else {
+      return '${_shortDayNumericFormat.format(date)} · $timeStr';
+    }
+  }
 
   static String formatRelative(DateTime date) {
     final now = DateTime.now();

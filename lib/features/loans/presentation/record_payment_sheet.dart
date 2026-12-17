@@ -85,6 +85,7 @@ class _RecordPaymentSheetState extends ConsumerState<RecordPaymentSheet> {
         ),
       );
 
+      final currency = ref.read(currencyProvider);
       if (mounted) {
         // Invalidate the loan detail provider to refresh the parent screen
         ref.invalidate(loanDetailProvider(widget.loanDetails.loan.id));
@@ -92,7 +93,7 @@ class _RecordPaymentSheetState extends ConsumerState<RecordPaymentSheet> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Payment of ${CurrencyFormatter.formatCompact(amountCents)} recorded',
+              'Payment of ${CurrencyFormatter.formatCompact(amountCents, symbol: currency.symbol)} recorded',
             ),
           ),
         );

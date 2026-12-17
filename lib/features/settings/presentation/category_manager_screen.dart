@@ -294,7 +294,7 @@ class _CategoryManagerScreenState extends ConsumerState<CategoryManagerScreen> w
           },
         );
       },
-    );
+    ).whenComplete(nameController.dispose);
   }
 
   // --- Delete Category with Transaction Transfer Protection ---
@@ -440,8 +440,7 @@ class _CategoryManagerScreenState extends ConsumerState<CategoryManagerScreen> w
       );
 
       if (transferAndDeleted == true) {
-        await db.reassignCategoryTransactions(category.id, selectedTargetCatId);
-        await db.deleteCategory(category.id);
+        await db.reassignAndDeleteCategory(category.id, selectedTargetCatId);
 
         final targetCategory = validDestinationCategories.firstWhere((c) => c.id == selectedTargetCatId);
         if (mounted) {

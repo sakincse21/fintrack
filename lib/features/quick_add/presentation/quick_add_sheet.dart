@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:drift/drift.dart' as drift;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,12 +11,15 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/constants/default_categories.dart';
 import '../../../core/database/database.dart';
 import '../../../core/providers/database_provider.dart';
+import '../../../core/services/notification_service.dart';
 import '../../../core/utils/currency_formatter.dart';
+import '../../../core/utils/date_utils.dart';
 import '../../accounts/providers/accounts_provider.dart';
 import '../../milestones/providers/milestones_provider.dart';
 import '../../settings/presentation/category_manager_screen.dart';
 import '../../settings/providers/settings_provider.dart';
 import '../../streaks/providers/streak_provider.dart';
+import '../../transactions/providers/transactions_provider.dart';
 import '../../loans/presentation/widgets/person_picker.dart';
 import '../../loans/providers/loans_provider.dart';
 import 'widgets/natural_voice_input_dialog.dart';
@@ -46,8 +51,13 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
   final TextEditingController _amountController = TextEditingController();
   final TextEditingController _noteController = TextEditingController();
   final TextEditingController _tagController = TextEditingController();
+  final TextEditingController _transferChargeController = TextEditingController();
 
-  String _amountInput = '';
+  final ValueNotifier<String> _amountNotifier = ValueNotifier<String>('');
+  final ValueNotifier<String> _transferChargeNotifier = ValueNotifier<String>('');
+  Timer? _noteDebounceTimer;
+  bool _isSaving = false;
+
   String _selectedType = 'expense'; // 'expense', 'income', 'transfer', 'dues'
   int? _selectedCategoryId;
   int? _selectedAccountId;
@@ -64,7 +74,6 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
   String _duesReminderOption = 'none'; // 'none', '1_day', '3_days', '1_week', '2_weeks', '1_month'
   LoanWithDetails? _selectedDuesLoan; // For paying an expense through a friend's debt to me (friend owes me)
   LoanWithDetails? _selectedRepayDebtLoan; // For paying a friend's bill to reduce my debt to them (I owe friend)
-  final _transferChargeController = TextEditingController();
 
   @override
   void initState() {
@@ -76,8 +85,9 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
       final tx = widget.editTransaction!;
       _selectedType = tx.type;
       final amt = (tx.amountCents / 100.0);
-      _amountInput = amt % 1 == 0 ? amt.toInt().toString() : amt.toStringAsFixed(2);
-      _amountController.text = _amountInput;
+      final amtStr = amt % 1 == 0 ? amt.toInt().toString() : amt.toStringAsFixed(2);
+      _amountNotifier.value = amtStr;
+      _amountController.text = amtStr;
       _noteController.text = tx.note;
       _selectedCategoryId = tx.categoryId;
       _selectedAccountId = tx.accountId;
@@ -87,7 +97,9 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
       _showMoreOptions = tx.tagIds.isNotEmpty;
       if (tx.feeCents > 0) {
         final fee = (tx.feeCents / 100.0);
-        _transferChargeController.text = fee % 1 == 0 ? fee.toInt().toString() : fee.toStringAsFixed(2);
+        final feeStr = fee % 1 == 0 ? fee.toInt().toString() : fee.toStringAsFixed(2);
+        _transferChargeController.text = feeStr;
+        _transferChargeNotifier.value = feeStr;
       }
     }
 
@@ -96,7 +108,10 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
 
   @override
   void dispose() {
+    _noteDebounceTimer?.cancel();
     _noteController.removeListener(_onNoteChanged);
+    _amountNotifier.dispose();
+    _transferChargeNotifier.dispose();
     _amountController.dispose();
     _noteController.dispose();
     _tagController.dispose();
@@ -104,79 +119,69 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
     super.dispose();
   }
 
-  Future<void> _onNoteChanged() async {
+  void _onNoteChanged() {
+    _noteDebounceTimer?.cancel();
     final text = _noteController.text.trim();
     if (text.isEmpty || _selectedType == 'transfer' || _selectedType == 'dues') return;
 
-    final db = ref.read(databaseProvider);
-    final matchedCat = await db.findCategoryByMerchant(text);
+    _noteDebounceTimer = Timer(const Duration(milliseconds: 120), () {
+      if (!mounted) return;
+      final lower = _noteController.text.trim().toLowerCase();
+      if (lower.isEmpty || _selectedType == 'transfer' || _selectedType == 'dues') return;
 
-    if (matchedCat != null && mounted) {
-      setState(() {
-        _selectedCategoryId = matchedCat.id;
-        _isAutoMatched = true;
-      });
-    }
+      final rules = ref.read(merchantRulesCacheProvider).valueOrNull ?? const [];
+      for (final rule in rules) {
+        if (rule.categoryType == _selectedType && lower.contains(rule.keyword)) {
+          if (_selectedCategoryId != rule.categoryId || !_isAutoMatched) {
+            setState(() {
+              _selectedCategoryId = rule.categoryId;
+              _isAutoMatched = true;
+            });
+          }
+          break;
+        }
+      }
+    });
   }
 
   void _onKeypadTap(String value) {
-    setState(() {
-      if (value == '.') {
-        if (_amountInput.contains('.')) return;
-        if (_amountInput.isEmpty) {
-          _amountInput = '0.';
-        } else {
-          _amountInput += '.';
+    final current = _amountNotifier.value;
+    String next = current;
+
+    if (value == '.') {
+      if (current.contains('.')) return;
+      next = current.isEmpty ? '0.' : '$current.';
+    } else {
+      if (current == '0') {
+        next = value;
+      } else if (current.contains('.')) {
+        final parts = current.split('.');
+        if (parts.length > 1 && parts[1].length >= 2) {
+          return; // cap cents at 2 decimal places
         }
+        next = '$current$value';
       } else {
-        // Digits 0-9
-        if (_amountInput == '0') {
-          _amountInput = value;
-        } else if (_amountInput.contains('.')) {
-          final parts = _amountInput.split('.');
-          if (parts.length > 1 && parts[1].length >= 2) {
-            return; // cap cents at 2 decimal places
-          }
-          _amountInput += value;
-        } else {
-          if (_amountInput.length >= 8) return;
-          _amountInput += value;
-        }
+        if (current.length >= 8) return;
+        next = '$current$value';
       }
-      _amountController.text = _amountInput;
-    });
+    }
+
+    _amountNotifier.value = next;
+    _amountController.text = next;
   }
 
   void _onKeypadBackspace() {
-    setState(() {
-      if (_amountInput.isNotEmpty) {
-        _amountInput = _amountInput.substring(0, _amountInput.length - 1);
-        _amountController.text = _amountInput;
-      }
-    });
+    final current = _amountNotifier.value;
+    if (current.isNotEmpty) {
+      final next = current.substring(0, current.length - 1);
+      _amountNotifier.value = next;
+      _amountController.text = next;
+    }
   }
 
   void _onKeypadClear() {
-    setState(() {
-      _amountInput = '';
-      _amountController.text = '';
-    });
-  }
-
-  String _formatDisplayDateTime(DateTime date) {
-    final timeStr = DateFormat('h:mm a').format(date);
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final target = DateTime(date.year, date.month, date.day);
-    final diff = target.difference(today).inDays;
-
-    if (diff == 0) {
-      return 'Today · $timeStr';
-    } else if (diff == -1) {
-      return 'Yesterday · $timeStr';
-    } else {
-      return '${DateFormat('d MMM, yyyy').format(date)} · $timeStr';
-    }
+    _amountNotifier.value = '';
+    _amountController.text = '';
   }
 
   void _showAccountPicker(
@@ -526,8 +531,59 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
     );
   }
 
+  Future<void> _runPostSaveSideEffects({
+    required AppDatabase db,
+    required StreakNotifier streakNotifier,
+    required MilestoneNotifier milestoneNotifier,
+    required bool checkFirstTransactionMilestone,
+    required NotificationService notifService,
+    required double budgetAlertThreshold,
+    required String currencySymbol,
+    required DateTime selectedDate,
+    required String selectedType,
+    required int? selectedCategoryId,
+    required String note,
+  }) async {
+    try {
+      // Learn short, clean merchant rules automatically without bloating the table
+      if (note.length >= 2 &&
+          note.length <= 30 &&
+          !note.contains('\n') &&
+          selectedCategoryId != null &&
+          (selectedType == 'expense' || selectedType == 'income')) {
+        await db.saveMerchantRule(note, selectedCategoryId);
+      }
+
+      await streakNotifier.recordTransactionForStreak(selectedDate);
+
+      if (checkFirstTransactionMilestone) {
+        final txCount = await (db.select(db.transactions)..limit(2)).get();
+        if (txCount.length == 1) {
+          await milestoneNotifier.triggerMilestone('first_transaction');
+        }
+      }
+
+      if (selectedType == 'expense' && selectedCategoryId != null) {
+        final matchedBudget = await db.getBudgetProgressForCategory(selectedCategoryId, selectedDate);
+        if (matchedBudget != null && matchedBudget.progress >= budgetAlertThreshold) {
+          await notifService.showBudgetAlert(
+            id: matchedBudget.budget.id,
+            categoryName: matchedBudget.category.name,
+            percentage: matchedBudget.progress,
+            spentFormatted: CurrencyFormatter.formatCents(matchedBudget.spentCents, symbol: currencySymbol),
+            limitFormatted: CurrencyFormatter.formatCents(matchedBudget.effectiveLimitCents, symbol: currencySymbol),
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint('Post-save side effect error: $e');
+    }
+  }
+
   Future<void> _saveTransaction() async {
-    final rawAmount = _amountInput.isNotEmpty ? _amountInput : _amountController.text;
+    if (_isSaving) return;
+
+    final rawAmount = _amountNotifier.value.isNotEmpty ? _amountNotifier.value : _amountController.text;
     final cents = CurrencyFormatter.parseAmountToCents(rawAmount);
     if (cents == null || cents <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -539,360 +595,347 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
       return;
     }
 
-    final accounts = await ref.read(databaseProvider).getAllAccounts();
-    if (accounts.isEmpty) return;
+    _isSaving = true;
+    try {
+      final db = ref.read(databaseProvider);
+      final accounts = ref.read(accountsListProvider).valueOrNull ?? await db.getAllAccounts();
+      if (accounts.isEmpty) return;
 
-    final accountId = _selectedAccountId ?? accounts.first.id;
-    final db = ref.read(databaseProvider);
-    final note = _noteController.text.trim();
+      final accountId = _selectedAccountId ?? accounts.first.id;
+      final note = _noteController.text.trim();
 
-    // Learn merchant rule automatically
-    if (note.isNotEmpty && _selectedCategoryId != null && _selectedType == 'expense') {
-      await db.saveMerchantRule(note, _selectedCategoryId!);
-    }
+      // Pre-capture providers before Navigator.pop so background tasks never read a disposed WidgetRef
+      final streakNotifier = ref.read(streakProvider.notifier);
+      final milestoneNotifier = ref.read(milestoneProvider.notifier);
+      final milestoneState = ref.read(milestoneProvider);
+      final notifService = ref.read(notificationServiceProvider);
+      final budgetThreshold = ref.read(budgetAlertThresholdProvider);
+      final currency = ref.read(currencyProvider);
+      final selectedDate = _selectedDate;
+      final selectedType = _selectedType;
+      final selectedCategoryId = _selectedCategoryId;
 
-    if (_selectedType == 'dues') {
-      if (_selectedPerson == null) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Please select a person for dues/debts'),
-              duration: Duration(seconds: 2),
-            ),
-          );
+      if (selectedType == 'dues') {
+        if (_selectedPerson == null) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Please select a person for dues/debts'),
+                duration: Duration(seconds: 2),
+              ),
+            );
+          }
+          return;
         }
-        return;
-      }
 
-      await db.insertLoan(
-        LoansCompanion.insert(
-          personId: _selectedPerson!.id,
-          type: _duesSubType,
-          amountCents: cents,
-          accountId: accountId,
-          createdAt: _selectedDate,
-          dueDate: drift.Value(_returnDate),
-          reminderOption: drift.Value(_duesReminderOption),
-          note: drift.Value(note.isEmpty ? null : note),
-        ),
-      );
-
-      // Record streak for logging financial activity
-      await ref.read(streakProvider.notifier).recordTransactionForStreak(_selectedDate);
-
-      if (_saveAndAddAnother) {
-        if (!mounted) return;
-        setState(() {
-          _amountInput = '';
-          _amountController.clear();
-          _noteController.clear();
-          _tagController.clear();
-          _selectedPerson = null;
-          _returnDate = null;
-          _duesReminderOption = 'none';
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Dues recorded! Enter next transaction.'),
-            duration: Duration(milliseconds: 1200),
+        await db.insertLoan(
+          LoansCompanion.insert(
+            personId: _selectedPerson!.id,
+            type: _duesSubType,
+            amountCents: cents,
+            accountId: accountId,
+            createdAt: selectedDate,
+            dueDate: drift.Value(_returnDate),
+            reminderOption: drift.Value(_duesReminderOption),
+            note: drift.Value(note.isEmpty ? null : note),
           ),
         );
-      } else {
-        if (mounted) Navigator.pop(context);
-      }
-      return;
-    }
 
-    // Deduct expense from friend's due/loan
-    if (_selectedType == 'expense' && _selectedDuesLoan != null) {
-      if (cents > _selectedDuesLoan!.remainingCents) {
-        final currency = ref.read(currencyProvider);
-        if (mounted) {
+        unawaited(streakNotifier.recordTransactionForStreak(selectedDate));
+
+        if (_saveAndAddAnother) {
+          if (!mounted) return;
+          _amountNotifier.value = '';
+          _amountController.clear();
+          _noteController.clear();
+          _tagController.clear();
+          setState(() {
+            _selectedPerson = null;
+            _returnDate = null;
+            _duesReminderOption = 'none';
+          });
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'Amount (${CurrencyFormatter.formatCents(cents, symbol: currency.symbol)}) exceeds ${_selectedDuesLoan!.person.name}\'s remaining due of ${CurrencyFormatter.formatCents(_selectedDuesLoan!.remainingCents, symbol: currency.symbol)}',
-              ),
-              duration: const Duration(seconds: 3),
+            const SnackBar(
+              content: Text('Dues recorded! Enter next transaction.'),
+              duration: Duration(milliseconds: 1200),
             ),
           );
+        } else {
+          if (mounted) Navigator.pop(context);
         }
         return;
       }
 
-      final friendName = _selectedDuesLoan!.person.name;
-      final effectiveTxNote = note.isEmpty
-          ? 'Paid by $friendName (Due deduction)'
-          : '$note (Paid by $friendName)';
-
-      // 1. Insert expense transaction
-      await db.into(db.transactions).insert(
-        TransactionsCompanion.insert(
-          accountId: _selectedDuesLoan!.loan.accountId,
-          categoryId: drift.Value(_selectedCategoryId),
-          amountCents: cents,
-          type: 'expense',
-          note: drift.Value(effectiveTxNote),
-          date: _selectedDate,
-          tagIds: drift.Value(_tagController.text.trim()),
-        ),
-      );
-
-      // 2. Insert loan repayment (which automatically records balancing income transaction on the account and auto-settles if loan is cleared)
-      final paymentNote = note.isEmpty
-          ? 'Loan repayment from $friendName (Paid expense)'
-          : 'Repayment from $friendName: $note';
-
-      await db.insertLoanPayment(
-        LoanPaymentsCompanion.insert(
-          loanId: _selectedDuesLoan!.loan.id,
-          amountCents: cents,
-          accountId: _selectedDuesLoan!.loan.accountId,
-          paidAt: _selectedDate,
-          note: drift.Value(paymentNote),
-        ),
-        createTransaction: true,
-      );
-
-      // Record streak and trigger milestones
-      await ref.read(streakProvider.notifier).recordTransactionForStreak(_selectedDate);
-
-      // Budget Alert check
-      if (_selectedCategoryId != null) {
-        final budgets = await db.watchBudgetsWithProgress(_selectedDate).first;
-        final matchedBudget = budgets.where((b) => b.category.id == _selectedCategoryId).firstOrNull;
-        if (matchedBudget != null) {
-          final threshold = ref.read(budgetAlertThresholdProvider);
-          if (matchedBudget.progress >= threshold) {
-            final currency = ref.read(currencyProvider);
-            ref.read(notificationServiceProvider).showBudgetAlert(
-                  id: matchedBudget.budget.id,
-                  categoryName: matchedBudget.category.name,
-                  percentage: matchedBudget.progress,
-                  spentFormatted: CurrencyFormatter.formatCents(matchedBudget.spentCents, symbol: currency.symbol),
-                  limitFormatted: CurrencyFormatter.formatCents(matchedBudget.budget.amountCents, symbol: currency.symbol),
-                );
+      // Deduct expense from friend's due/loan
+      if (selectedType == 'expense' && _selectedDuesLoan != null) {
+        if (cents > _selectedDuesLoan!.remainingCents) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Amount (${CurrencyFormatter.formatCents(cents, symbol: currency.symbol)}) exceeds ${_selectedDuesLoan!.person.name}\'s remaining due of ${CurrencyFormatter.formatCents(_selectedDuesLoan!.remainingCents, symbol: currency.symbol)}',
+                ),
+                duration: const Duration(seconds: 3),
+              ),
+            );
           }
+          return;
         }
-      }
 
-      if (_saveAndAddAnother) {
-        if (!mounted) return;
-        setState(() {
-          _amountInput = '';
+        final friendName = _selectedDuesLoan!.person.name;
+        final effectiveTxNote = note.isEmpty
+            ? 'Paid by $friendName (Due deduction)'
+            : '$note (Paid by $friendName)';
+        final paymentNote = note.isEmpty
+            ? 'Loan repayment from $friendName (Paid expense)'
+            : 'Repayment from $friendName: $note';
+
+        await db.insertDuesDeductedExpense(
+          expenseTx: TransactionsCompanion.insert(
+            accountId: _selectedDuesLoan!.loan.accountId,
+            categoryId: drift.Value(selectedCategoryId),
+            amountCents: cents,
+            type: 'expense',
+            note: drift.Value(effectiveTxNote),
+            date: selectedDate,
+            tagIds: drift.Value(_tagController.text.trim()),
+          ),
+          loanPayment: LoanPaymentsCompanion.insert(
+            loanId: _selectedDuesLoan!.loan.id,
+            amountCents: cents,
+            accountId: _selectedDuesLoan!.loan.accountId,
+            paidAt: selectedDate,
+            note: drift.Value(paymentNote),
+          ),
+        );
+
+        unawaited(_runPostSaveSideEffects(
+          db: db,
+          streakNotifier: streakNotifier,
+          milestoneNotifier: milestoneNotifier,
+          checkFirstTransactionMilestone: false,
+          notifService: notifService,
+          budgetAlertThreshold: budgetThreshold,
+          currencySymbol: currency.symbol,
+          selectedDate: selectedDate,
+          selectedType: 'expense',
+          selectedCategoryId: selectedCategoryId,
+          note: note,
+        ));
+
+        if (_saveAndAddAnother) {
+          if (!mounted) return;
+          _amountNotifier.value = '';
           _amountController.clear();
           _noteController.clear();
           _tagController.clear();
-          _isAutoMatched = false;
-          _selectedDuesLoan = null;
-        });
-        if (mounted) {
+          setState(() {
+            _isAutoMatched = false;
+            _selectedDuesLoan = null;
+          });
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text('Expense logged & deducted from $friendName\'s loan! Enter next.'),
               duration: const Duration(milliseconds: 1500),
             ),
           );
-        }
-      } else {
-        if (!mounted) return;
-        final messenger = ScaffoldMessenger.of(context);
-        Navigator.pop(context);
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text('Expense logged & deducted from $friendName\'s loan!'),
-            duration: const Duration(milliseconds: 1500),
-          ),
-        );
-      }
-      return;
-    }
-
-    // Pay bill on behalf of friend (I pay friend's bill to reduce my debt to them)
-    if (_selectedType == 'expense' && _selectedRepayDebtLoan != null) {
-      if (cents > _selectedRepayDebtLoan!.remainingCents) {
-        final currency = ref.read(currencyProvider);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
+        } else {
+          if (!mounted) return;
+          final messenger = ScaffoldMessenger.of(context);
+          Navigator.pop(context);
+          messenger.showSnackBar(
             SnackBar(
-              content: Text(
-                'Amount (${CurrencyFormatter.formatCents(cents, symbol: currency.symbol)}) exceeds what you owe ${_selectedRepayDebtLoan!.person.name} (${CurrencyFormatter.formatCents(_selectedRepayDebtLoan!.remainingCents, symbol: currency.symbol)})',
-              ),
-              duration: const Duration(seconds: 3),
+              content: Text('Expense logged & deducted from $friendName\'s loan!'),
+              duration: const Duration(milliseconds: 1500),
             ),
           );
         }
         return;
       }
 
-      final friendName = _selectedRepayDebtLoan!.person.name;
-      final effectiveTxNote = note.isEmpty
-          ? 'Paid for $friendName (Debt repayment)'
-          : '$note (Paid for $friendName · Debt repayment)';
-
-      // 1. Insert expense transaction (deducts money from user's accountId)
-      await db.into(db.transactions).insert(
-        TransactionsCompanion.insert(
-          accountId: accountId,
-          categoryId: drift.Value(_selectedCategoryId),
-          amountCents: cents,
-          type: 'expense',
-          note: drift.Value(effectiveTxNote),
-          date: _selectedDate,
-          tagIds: drift.Value(_tagController.text.trim()),
-        ),
-      );
-
-      // 2. Insert loan payment on the borrowed loan (createTransaction: false because the expense already deducted from account)
-      final paymentNote = note.isEmpty
-          ? 'Paid bill on behalf of $friendName'
-          : 'Paid bill: $note';
-
-      await db.insertLoanPayment(
-        LoanPaymentsCompanion.insert(
-          loanId: _selectedRepayDebtLoan!.loan.id,
-          amountCents: cents,
-          accountId: accountId,
-          paidAt: _selectedDate,
-          note: drift.Value(paymentNote),
-        ),
-        createTransaction: false,
-      );
-
-      // Record streak and trigger milestones
-      await ref.read(streakProvider.notifier).recordTransactionForStreak(_selectedDate);
-
-      // Budget Alert check
-      if (_selectedCategoryId != null) {
-        final budgets = await db.watchBudgetsWithProgress(_selectedDate).first;
-        final matchedBudget = budgets.where((b) => b.category.id == _selectedCategoryId).firstOrNull;
-        if (matchedBudget != null) {
-          final threshold = ref.read(budgetAlertThresholdProvider);
-          if (matchedBudget.progress >= threshold) {
-            final currency = ref.read(currencyProvider);
-            ref.read(notificationServiceProvider).showBudgetAlert(
-                  id: matchedBudget.budget.id,
-                  categoryName: matchedBudget.category.name,
-                  percentage: matchedBudget.progress,
-                  spentFormatted: CurrencyFormatter.formatCents(matchedBudget.spentCents, symbol: currency.symbol),
-                  limitFormatted: CurrencyFormatter.formatCents(matchedBudget.budget.amountCents, symbol: currency.symbol),
-                );
+      // Pay bill on behalf of friend (I pay friend's bill to reduce my debt to them)
+      if (selectedType == 'expense' && _selectedRepayDebtLoan != null) {
+        if (cents > _selectedRepayDebtLoan!.remainingCents) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Amount (${CurrencyFormatter.formatCents(cents, symbol: currency.symbol)}) exceeds what you owe ${_selectedRepayDebtLoan!.person.name} (${CurrencyFormatter.formatCents(_selectedRepayDebtLoan!.remainingCents, symbol: currency.symbol)})',
+                ),
+                duration: const Duration(seconds: 3),
+              ),
+            );
           }
+          return;
         }
-      }
 
-      if (_saveAndAddAnother) {
-        if (!mounted) return;
-        setState(() {
-          _amountInput = '';
+        final friendName = _selectedRepayDebtLoan!.person.name;
+        final effectiveTxNote = note.isEmpty
+            ? 'Paid for $friendName (Debt repayment)'
+            : '$note (Paid for $friendName · Debt repayment)';
+        final paymentNote = note.isEmpty
+            ? 'Paid bill on behalf of $friendName'
+            : 'Paid bill: $note';
+
+        await db.insertDebtRepaymentExpense(
+          expenseTx: TransactionsCompanion.insert(
+            accountId: accountId,
+            categoryId: drift.Value(selectedCategoryId),
+            amountCents: cents,
+            type: 'expense',
+            note: drift.Value(effectiveTxNote),
+            date: selectedDate,
+            tagIds: drift.Value(_tagController.text.trim()),
+          ),
+          loanPayment: LoanPaymentsCompanion.insert(
+            loanId: _selectedRepayDebtLoan!.loan.id,
+            amountCents: cents,
+            accountId: accountId,
+            paidAt: selectedDate,
+            note: drift.Value(paymentNote),
+          ),
+        );
+
+        unawaited(_runPostSaveSideEffects(
+          db: db,
+          streakNotifier: streakNotifier,
+          milestoneNotifier: milestoneNotifier,
+          checkFirstTransactionMilestone: false,
+          notifService: notifService,
+          budgetAlertThreshold: budgetThreshold,
+          currencySymbol: currency.symbol,
+          selectedDate: selectedDate,
+          selectedType: 'expense',
+          selectedCategoryId: selectedCategoryId,
+          note: note,
+        ));
+
+        if (_saveAndAddAnother) {
+          if (!mounted) return;
+          _amountNotifier.value = '';
           _amountController.clear();
           _noteController.clear();
           _tagController.clear();
-          _isAutoMatched = false;
-          _selectedRepayDebtLoan = null;
-        });
-        if (mounted) {
+          setState(() {
+            _isAutoMatched = false;
+            _selectedRepayDebtLoan = null;
+          });
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text('Expense logged & debt to $friendName reduced! Enter next.'),
               duration: const Duration(milliseconds: 1500),
             ),
           );
+        } else {
+          if (!mounted) return;
+          final messenger = ScaffoldMessenger.of(context);
+          Navigator.pop(context);
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text('Expense logged & debt to $friendName reduced!'),
+              duration: const Duration(milliseconds: 1500),
+            ),
+          );
         }
-      } else {
-        if (!mounted) return;
-        final messenger = ScaffoldMessenger.of(context);
-        Navigator.pop(context);
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text('Expense logged & debt to $friendName reduced!'),
-            duration: const Duration(milliseconds: 1500),
+        return;
+      }
+
+      // Resolve & validate destination account for transfers so toAccountId is never accidentally null
+      int? effectiveToAccountId;
+      if (selectedType == 'transfer') {
+        if (_selectedToAccountId != null &&
+            _selectedToAccountId != accountId &&
+            accounts.any((a) => a.id == _selectedToAccountId)) {
+          effectiveToAccountId = _selectedToAccountId;
+        } else {
+          effectiveToAccountId = accounts.where((a) => a.id != accountId).firstOrNull?.id;
+        }
+
+        if (effectiveToAccountId == null || effectiveToAccountId == accountId) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Please add or select a different destination account for transfer'),
+                duration: Duration(seconds: 2),
+              ),
+            );
+          }
+          return;
+        }
+      }
+
+      final chargeCents = selectedType == 'transfer'
+          ? (CurrencyFormatter.parseAmountToCents(_transferChargeController.text.trim()) ?? 0)
+          : 0;
+
+      if (widget.editTransaction != null) {
+        await (db.update(db.transactions)..where((t) => t.id.equals(widget.editTransaction!.id)))
+            .write(
+          TransactionsCompanion(
+            accountId: drift.Value(accountId),
+            categoryId: drift.Value(selectedType == 'transfer' ? null : selectedCategoryId),
+            amountCents: drift.Value(cents),
+            type: drift.Value(selectedType),
+            note: drift.Value(note),
+            date: drift.Value(selectedDate),
+            tagIds: drift.Value(_tagController.text.trim()),
+            toAccountId: drift.Value(effectiveToAccountId),
+            feeCents: drift.Value(chargeCents),
           ),
         );
-      }
-      return;
-    }
+        if (mounted) Navigator.pop(context);
+      } else {
+        await db.into(db.transactions).insert(
+          TransactionsCompanion.insert(
+            accountId: accountId,
+            categoryId: drift.Value(selectedType == 'transfer' ? null : selectedCategoryId),
+            amountCents: cents,
+            type: selectedType,
+            note: drift.Value(note),
+            date: selectedDate,
+            tagIds: drift.Value(_tagController.text.trim()),
+            toAccountId: drift.Value(effectiveToAccountId),
+            feeCents: drift.Value(chargeCents),
+          ),
+        );
 
-    final chargeCents = _selectedType == 'transfer'
-        ? (CurrencyFormatter.parseAmountToCents(_transferChargeController.text.trim()) ?? 0)
-        : 0;
+        unawaited(_runPostSaveSideEffects(
+          db: db,
+          streakNotifier: streakNotifier,
+          milestoneNotifier: milestoneNotifier,
+          checkFirstTransactionMilestone: !milestoneState.achievedKeys.contains('first_transaction'),
+          notifService: notifService,
+          budgetAlertThreshold: budgetThreshold,
+          currencySymbol: currency.symbol,
+          selectedDate: selectedDate,
+          selectedType: selectedType,
+          selectedCategoryId: selectedCategoryId,
+          note: note,
+        ));
 
-    if (widget.editTransaction != null) {
-      await (db.update(db.transactions)..where((t) => t.id.equals(widget.editTransaction!.id)))
-          .write(
-        TransactionsCompanion(
-          accountId: drift.Value(accountId),
-          categoryId: drift.Value(_selectedType == 'transfer' ? null : _selectedCategoryId),
-          amountCents: drift.Value(cents),
-          type: drift.Value(_selectedType),
-          note: drift.Value(note),
-          date: drift.Value(_selectedDate),
-          tagIds: drift.Value(_tagController.text.trim()),
-          toAccountId: drift.Value(_selectedType == 'transfer' ? _selectedToAccountId : null),
-          feeCents: drift.Value(chargeCents),
-        ),
-      );
-      if (mounted) Navigator.pop(context);
-    } else {
-      await db.into(db.transactions).insert(
-        TransactionsCompanion.insert(
-          accountId: accountId,
-          categoryId: drift.Value(_selectedType == 'transfer' ? null : _selectedCategoryId),
-          amountCents: cents,
-          type: _selectedType,
-          note: drift.Value(note),
-          date: _selectedDate,
-          tagIds: drift.Value(_tagController.text.trim()),
-          toAccountId: drift.Value(_selectedType == 'transfer' ? _selectedToAccountId : null),
-          feeCents: drift.Value(chargeCents),
-        ),
-      );
-
-      // Record streak and trigger milestones
-      await ref.read(streakProvider.notifier).recordTransactionForStreak(_selectedDate);
-      final txCount = await (db.select(db.transactions)..limit(2)).get();
-      if (txCount.length == 1) {
-        ref.read(milestoneProvider.notifier).triggerMilestone('first_transaction');
-      }
-
-      // Budget Alert check
-      if (_selectedType == 'expense' && _selectedCategoryId != null) {
-        final budgets = await db.watchBudgetsWithProgress(_selectedDate).first;
-        final matchedBudget = budgets.where((b) => b.category.id == _selectedCategoryId).firstOrNull;
-        if (matchedBudget != null) {
-          final threshold = ref.read(budgetAlertThresholdProvider);
-          if (matchedBudget.progress >= threshold) {
-            final currency = ref.read(currencyProvider);
-            ref.read(notificationServiceProvider).showBudgetAlert(
-                  id: matchedBudget.budget.id,
-                  categoryName: matchedBudget.category.name,
-                  percentage: matchedBudget.progress,
-                  spentFormatted: CurrencyFormatter.formatCents(matchedBudget.spentCents, symbol: currency.symbol),
-                  limitFormatted: CurrencyFormatter.formatCents(matchedBudget.budget.amountCents, symbol: currency.symbol),
-                );
-          }
-        }
-      }
-
-      if (_saveAndAddAnother) {
-        if (!mounted) return;
-        setState(() {
-          _amountInput = '';
+        if (_saveAndAddAnother) {
+          if (!mounted) return;
+          _amountNotifier.value = '';
           _amountController.clear();
+          _transferChargeNotifier.value = '';
           _transferChargeController.clear();
           _noteController.clear();
           _tagController.clear();
-          _isAutoMatched = false;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Saved! Enter next transaction.'),
-            duration: Duration(milliseconds: 1200),
-          ),
-        );
-      } else {
-        if (mounted) Navigator.pop(context);
+          setState(() {
+            _isAutoMatched = false;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Saved! Enter next transaction.'),
+              duration: Duration(milliseconds: 1200),
+            ),
+          );
+        } else {
+          if (mounted) Navigator.pop(context);
+        }
       }
+    } finally {
+      _isSaving = false;
     }
   }
 
@@ -902,7 +945,6 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
     final currency = ref.watch(currencyProvider);
     final accountsAsync = ref.watch(accountsListProvider);
     final activeLoansAsync = ref.watch(activeLoansProvider);
-    final db = ref.watch(databaseProvider);
     final isDark = theme.brightness == Brightness.dark;
 
     final typeColor = _selectedType == 'income'
@@ -978,7 +1020,7 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
 
                   // 3. HORIZONTALLY SCROLLABLE CATEGORY ROW (Expense/Income only)
                   if (_selectedType == 'expense' || _selectedType == 'income') ...[
-                    _buildCategorySection(theme, isDark, db),
+                    _buildCategorySection(theme, isDark),
                     const SizedBox(height: 12),
                   ],
 
@@ -1020,7 +1062,7 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _buildNumericKeypad(theme, isDark),
+                RepaintBoundary(child: _buildNumericKeypad(theme, isDark)),
                 const SizedBox(height: 10),
                 _buildSaveButton(theme, isDark, typeColor),
               ],
@@ -1187,22 +1229,26 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
   }
 
   Widget _buildHeroAmount(ThemeData theme, bool isDark, CurrencyInfo currency) {
-    final displayAmount = _amountInput.isEmpty ? '0' : _amountInput;
-
     return Column(
       children: [
         const SizedBox(height: 2),
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text(
-            '${currency.symbol}$displayAmount',
-            style: TextStyle(
-              fontSize: 44,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -1,
-              color: isDark ? Colors.white : const Color(0xFF111827),
-            ),
-          ),
+        ValueListenableBuilder<String>(
+          valueListenable: _amountNotifier,
+          builder: (context, amountInput, _) {
+            final displayAmount = amountInput.isEmpty ? '0' : amountInput;
+            return FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                '${currency.symbol}$displayAmount',
+                style: TextStyle(
+                  fontSize: 44,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -1,
+                  color: isDark ? Colors.white : const Color(0xFF111827),
+                ),
+              ),
+            );
+          },
         ),
         const SizedBox(height: 2),
         Text(
@@ -1230,12 +1276,13 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
             context: context,
             builder: (ctx) => NaturalVoiceInputDialog(
               onParsed: (parsed) {
+                if (parsed.amountCents != null) {
+                  final amt = (parsed.amountCents! / 100.0);
+                  final amtStr = amt % 1 == 0 ? amt.toInt().toString() : amt.toStringAsFixed(2);
+                  _amountNotifier.value = amtStr;
+                  _amountController.text = amtStr;
+                }
                 setState(() {
-                  if (parsed.amountCents != null) {
-                    final amt = (parsed.amountCents! / 100.0);
-                    _amountInput = amt % 1 == 0 ? amt.toInt().toString() : amt.toStringAsFixed(2);
-                    _amountController.text = _amountInput;
-                  }
                   _noteController.text = parsed.note;
                   _selectedType = parsed.type;
                   if (_selectedType != 'expense') {
@@ -1278,7 +1325,13 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
     );
   }
 
-  Widget _buildCategorySection(ThemeData theme, bool isDark, AppDatabase db) {
+  Widget _buildCategorySection(ThemeData theme, bool isDark) {
+    final categories = ref.watch(categoriesByTypeProvider(_selectedType)).valueOrNull ?? const <Category>[];
+    if (categories.isNotEmpty &&
+        (_selectedCategoryId == null || !categories.any((c) => c.id == _selectedCategoryId))) {
+      _selectedCategoryId = categories.first.id;
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1351,96 +1404,39 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
           ],
         ),
         const SizedBox(height: 8),
-        StreamBuilder<List<Category>>(
-          stream: db.watchCategories(type: _selectedType),
-          builder: (context, snapshot) {
-            final categories = snapshot.data ?? [];
-            if (categories.isEmpty) return const SizedBox.shrink();
+        if (categories.isNotEmpty)
+          // Single horizontally scrollable row of categories
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            child: Row(
+              children: [
+                ...categories.map((cat) {
+                  final isSelected = _selectedCategoryId == cat.id;
+                  final catColor = Color(cat.colorValue);
 
-            if (_selectedCategoryId == null || !categories.any((c) => c.id == _selectedCategoryId)) {
-              _selectedCategoryId = categories.first.id;
-            }
-
-            // Single horizontally scrollable row of categories
-            return SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              physics: const BouncingScrollPhysics(),
-              child: Row(
-                children: [
-                  ...categories.map((cat) {
-                    final isSelected = _selectedCategoryId == cat.id;
-                    final catColor = Color(cat.colorValue);
-
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: InkWell(
-                        onTap: () {
-                          setState(() {
-                            _selectedCategoryId = cat.id;
-                            _isAutoMatched = false;
-                          });
-                        },
-                        borderRadius: BorderRadius.circular(20),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 150),
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: isSelected
-                                ? (isDark ? Colors.white : const Color(0xFF18181B))
-                                : (isDark ? AppColors.darkSurfaceElevated : Colors.white),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: isSelected
-                                  ? Colors.transparent
-                                  : Colors.black.withValues(alpha: 0.05),
-                              width: 1,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                IconHelper.getIcon(cat.icon),
-                                size: 15,
-                                color: isSelected
-                                    ? (isDark ? const Color(0xFF18181B) : Colors.white)
-                                    : catColor,
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                cat.name,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                                  color: isSelected
-                                      ? (isDark ? const Color(0xFF18181B) : Colors.white)
-                                      : (isDark ? Colors.white : const Color(0xFF374151)),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    );
-                  }),
-                  // Add New button pill at end of scroll
-                  Padding(
-                    padding: const EdgeInsets.only(right: 4),
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 8),
                     child: InkWell(
                       onTap: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(builder: (_) => const CategoryManagerScreen()),
-                        );
+                        setState(() {
+                          _selectedCategoryId = cat.id;
+                          _isAutoMatched = false;
+                        });
                       },
                       borderRadius: BorderRadius.circular(20),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 150),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                         decoration: BoxDecoration(
-                          color: isDark ? AppColors.darkSurfaceElevated : Colors.white,
+                          color: isSelected
+                              ? (isDark ? Colors.white : const Color(0xFF18181B))
+                              : (isDark ? AppColors.darkSurfaceElevated : Colors.white),
                           borderRadius: BorderRadius.circular(20),
                           border: Border.all(
-                            color: isDark ? Colors.white24 : Colors.black.withValues(alpha: 0.08),
+                            color: isSelected
+                                ? Colors.transparent
+                                : Colors.black.withValues(alpha: 0.05),
                             width: 1,
                           ),
                         ),
@@ -1448,29 +1444,75 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(
-                              Icons.add_rounded,
-                              size: 16,
-                              color: isDark ? Colors.white70 : Colors.black87,
+                              IconHelper.getIcon(cat.icon),
+                              size: 15,
+                              color: isSelected
+                                  ? (isDark ? const Color(0xFF18181B) : Colors.white)
+                                  : catColor,
                             ),
-                            const SizedBox(width: 4),
+                            const SizedBox(width: 6),
                             Text(
-                              'Add New',
+                              cat.name,
                               style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: isDark ? Colors.white70 : Colors.black87,
+                                fontSize: 13,
+                                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                                color: isSelected
+                                    ? (isDark ? const Color(0xFF18181B) : Colors.white)
+                                    : (isDark ? Colors.white : const Color(0xFF374151)),
                               ),
                             ),
                           ],
                         ),
                       ),
                     ),
+                  );
+                }),
+                // Add New button pill at end of scroll
+                Padding(
+                  padding: const EdgeInsets.only(right: 4),
+                  child: InkWell(
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const CategoryManagerScreen()),
+                      );
+                    },
+                    borderRadius: BorderRadius.circular(20),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: isDark ? AppColors.darkSurfaceElevated : Colors.white,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: isDark ? Colors.white24 : Colors.black.withValues(alpha: 0.08),
+                          width: 1,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.add_rounded,
+                            size: 16,
+                            color: isDark ? Colors.white70 : Colors.black87,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Add New',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: isDark ? Colors.white70 : Colors.black87,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                ],
-              ),
-            );
-          },
-        ),
+                ),
+              ],
+            ),
+          ),
       ],
     );
   }
@@ -1494,14 +1536,9 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
       try {
         selectedToAcc = accounts.firstWhere((a) => a.id == _selectedToAccountId);
       } catch (_) {
-        selectedToAcc = accounts.where((a) => a.id != _selectedAccountId).firstOrNull;
+        selectedToAcc = accounts.where((a) => a.id != (selectedAcc?.id ?? _selectedAccountId)).firstOrNull;
       }
     }
-
-    final rawAmount = _amountInput.isNotEmpty ? _amountInput : _amountController.text;
-    final currentAmountCents = CurrencyFormatter.parseAmountToCents(rawAmount) ?? 0;
-    final transferChargeCents = CurrencyFormatter.parseAmountToCents(_transferChargeController.text.trim()) ?? 0;
-    final transferTotalCents = currentAmountCents + transferChargeCents;
 
     return Container(
       decoration: BoxDecoration(
@@ -1888,35 +1925,46 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
                         contentPadding: const EdgeInsets.symmetric(vertical: 10),
                         isDense: true,
                       ),
-                      onChanged: (v) => setState(() {}),
+                      onChanged: (v) => _transferChargeNotifier.value = v,
                     ),
                   ),
                 ],
               ),
             ),
-            if (transferChargeCents > 0) ...[
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
-                color: AppColors.transfer.withValues(alpha: 0.08),
-                child: Row(
-                  children: [
-                    const Icon(Icons.info_outline_rounded, size: 14, color: AppColors.transfer),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        'Total deducted from ${selectedAcc?.name ?? 'From Account'}: ${CurrencyFormatter.formatCents(transferTotalCents, symbol: currency.symbol)} (${CurrencyFormatter.formatCents(currentAmountCents, symbol: currency.symbol)} + ${CurrencyFormatter.formatCents(transferChargeCents, symbol: currency.symbol)} fee)',
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.transfer,
+            ListenableBuilder(
+              listenable: Listenable.merge([_amountNotifier, _transferChargeNotifier]),
+              builder: (context, _) {
+                final rawAmount = _amountNotifier.value.isNotEmpty
+                    ? _amountNotifier.value
+                    : _amountController.text;
+                final currentAmountCents = CurrencyFormatter.parseAmountToCents(rawAmount) ?? 0;
+                final transferChargeCents =
+                    CurrencyFormatter.parseAmountToCents(_transferChargeNotifier.value.trim()) ?? 0;
+                if (transferChargeCents <= 0) return const SizedBox.shrink();
+                final transferTotalCents = currentAmountCents + transferChargeCents;
+                return Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+                  color: AppColors.transfer.withValues(alpha: 0.08),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.info_outline_rounded, size: 14, color: AppColors.transfer),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Total deducted from ${selectedAcc?.name ?? 'From Account'}: ${CurrencyFormatter.formatCents(transferTotalCents, symbol: currency.symbol)} (${CurrencyFormatter.formatCents(currentAmountCents, symbol: currency.symbol)} + ${CurrencyFormatter.formatCents(transferChargeCents, symbol: currency.symbol)} fee)',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.transfer,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+                    ],
+                  ),
+                );
+              },
+            ),
           ],
 
           Divider(height: 1, color: isDark ? Colors.white10 : Colors.black.withValues(alpha: 0.06)),
@@ -1972,7 +2020,7 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
                   ),
                   const Spacer(),
                   Text(
-                    _formatDisplayDateTime(_selectedDate),
+                    AppDateUtils.formatDisplayDateTime(_selectedDate),
                     style: TextStyle(
                       fontSize: 13.5,
                       fontWeight: FontWeight.w500,
@@ -2318,73 +2366,78 @@ class _QuickAddSheetState extends ConsumerState<QuickAddSheet> {
   }
 
   Widget _buildSaveButton(ThemeData theme, bool isDark, Color typeColor) {
-    final rawAmount = _amountInput.isNotEmpty ? _amountInput : _amountController.text;
-    final cents = CurrencyFormatter.parseAmountToCents(rawAmount) ?? 0;
-    final hasAmount = cents > 0;
+    return ValueListenableBuilder<String>(
+      valueListenable: _amountNotifier,
+      builder: (context, amountInput, _) {
+        final rawAmount = amountInput.isNotEmpty ? amountInput : _amountController.text;
+        final cents = CurrencyFormatter.parseAmountToCents(rawAmount) ?? 0;
+        final hasAmount = cents > 0;
 
-    String buttonText;
-    if (widget.editTransaction != null) {
-      buttonText = 'Update Transaction';
-    } else if (!hasAmount) {
-      buttonText = 'Enter an amount';
-    } else if (_saveAndAddAnother) {
-      buttonText = 'Save & Add Next';
-    } else if (_selectedType == 'expense' && _selectedDuesLoan != null) {
-      buttonText = 'Save & Deduct from ${_selectedDuesLoan!.person.name}';
-    } else if (_selectedType == 'expense' && _selectedRepayDebtLoan != null) {
-      buttonText = 'Save & Repay to ${_selectedRepayDebtLoan!.person.name}';
-    } else {
-      buttonText = _selectedType == 'expense'
-          ? 'Save Expense'
-          : _selectedType == 'income'
-              ? 'Save Income'
-              : _selectedType == 'transfer'
-                  ? 'Save Transfer'
-                  : _duesSubType == 'lent'
-                      ? 'Record Money Given'
-                      : 'Record Money Received';
-    }
+        String buttonText;
+        if (widget.editTransaction != null) {
+          buttonText = 'Update Transaction';
+        } else if (!hasAmount) {
+          buttonText = 'Enter an amount';
+        } else if (_saveAndAddAnother) {
+          buttonText = 'Save & Add Next';
+        } else if (_selectedType == 'expense' && _selectedDuesLoan != null) {
+          buttonText = 'Save & Deduct from ${_selectedDuesLoan!.person.name}';
+        } else if (_selectedType == 'expense' && _selectedRepayDebtLoan != null) {
+          buttonText = 'Save & Repay to ${_selectedRepayDebtLoan!.person.name}';
+        } else {
+          buttonText = _selectedType == 'expense'
+              ? 'Save Expense'
+              : _selectedType == 'income'
+                  ? 'Save Income'
+                  : _selectedType == 'transfer'
+                      ? 'Save Transfer'
+                      : _duesSubType == 'lent'
+                          ? 'Record Money Given'
+                          : 'Record Money Received';
+        }
 
-    final buttonBg = !hasAmount
-        ? (isDark ? AppColors.darkSurfaceElevated : Colors.white)
-        : (isDark ? Colors.white : const Color(0xFF18181B));
+        final buttonBg = !hasAmount
+            ? (isDark ? AppColors.darkSurfaceElevated : Colors.white)
+            : (isDark ? Colors.white : const Color(0xFF18181B));
 
-    final textColor = !hasAmount
-        ? Colors.grey.shade500
-        : (isDark ? const Color(0xFF18181B) : Colors.white);
+        final textColor = !hasAmount
+            ? Colors.grey.shade500
+            : (isDark ? const Color(0xFF18181B) : Colors.white);
 
-    return SizedBox(
-      width: double.infinity,
-      height: 50,
-      child: Material(
-        color: buttonBg,
-        borderRadius: BorderRadius.circular(25),
-        child: InkWell(
-          onTap: hasAmount ? _saveTransaction : null,
-          borderRadius: BorderRadius.circular(25),
-          child: Container(
-            alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            decoration: BoxDecoration(
+        return SizedBox(
+          width: double.infinity,
+          height: 50,
+          child: Material(
+            color: buttonBg,
+            borderRadius: BorderRadius.circular(25),
+            child: InkWell(
+              onTap: hasAmount ? _saveTransaction : null,
               borderRadius: BorderRadius.circular(25),
-              border: !hasAmount
-                  ? Border.all(color: theme.colorScheme.outline.withValues(alpha: 0.2))
-                  : null,
-            ),
-            child: Text(
-              buttonText,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-                color: textColor,
+              child: Container(
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(25),
+                  border: !hasAmount
+                      ? Border.all(color: theme.colorScheme.outline.withValues(alpha: 0.2))
+                      : null,
+                ),
+                child: Text(
+                  buttonText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: textColor,
+                  ),
+                ),
               ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

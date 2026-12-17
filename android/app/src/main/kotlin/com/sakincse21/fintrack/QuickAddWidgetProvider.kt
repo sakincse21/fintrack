@@ -1,4 +1,4 @@
-package com.fintrack.app.fintrack
+package com.sakincse21.fintrack
 
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager

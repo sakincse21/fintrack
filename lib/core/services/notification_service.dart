@@ -41,6 +41,15 @@ class NotificationService {
         },
       );
 
+      // Request notification permission on Android 13+ (API 33+)
+      try {
+        await _notificationsPlugin
+            .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+            ?.requestNotificationsPermission();
+      } catch (e) {
+        debugPrint('Android notification permission request skipped: $e');
+      }
+
       _isInitialized = true;
     } catch (e) {
       debugPrint('NotificationService init error: $e');
@@ -76,7 +85,7 @@ class NotificationService {
       const NotificationDetails details =
           NotificationDetails(android: androidDetails);
 
-      await _notificationsPlugin.show(id, title, body, details);
+      await _notificationsPlugin.show(10000 + id, title, body, details);
     } catch (e) {
       debugPrint('Error showing budget alert: $e');
     }
@@ -102,7 +111,7 @@ class NotificationService {
           NotificationDetails(android: androidDetails);
 
       await _notificationsPlugin.show(
-        id,
+        20000 + id,
         '⏰ Upcoming Bill: $note',
         'Your recurring payment of $amountFormatted is scheduled for today.',
         details,
@@ -175,7 +184,7 @@ class NotificationService {
           : 'You are scheduled to repay $amountFormatted to $personName.';
 
       await _notificationsPlugin.show(
-        id,
+        30000 + id,
         title,
         body,
         details,

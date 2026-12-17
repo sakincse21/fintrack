@@ -38,7 +38,7 @@ class BudgetGlanceCard extends ConsumerWidget {
                 style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16.5),
               ),
               InkWell(
-                onTap: () => context.go('/budgets'),
+                onTap: () => context.push('/budgets'),
                 borderRadius: BorderRadius.circular(8),
                 child: const Padding(
                   padding: EdgeInsets.symmetric(horizontal: 6, vertical: 3),
@@ -71,7 +71,7 @@ class BudgetGlanceCard extends ConsumerWidget {
                         ),
                         const SizedBox(height: 10),
                         OutlinedButton.icon(
-                          onPressed: () => context.go('/budgets'),
+                          onPressed: () => context.push('/budgets'),
                           icon: const Icon(Icons.add_rounded, size: 16),
                           label: const Text('Create Budget', style: TextStyle(fontSize: 13)),
                           style: OutlinedButton.styleFrom(

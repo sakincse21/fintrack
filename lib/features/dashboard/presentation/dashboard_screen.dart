@@ -15,7 +15,9 @@ import 'widgets/category_donut_card.dart';
 import 'widgets/recent_transactions_card.dart';
 import 'widgets/subscriptions_glance_card.dart';
 import 'widgets/upcoming_bills_card.dart';
+import '../../accounts/providers/accounts_provider.dart';
 import '../../loans/presentation/widgets/loan_summary_card.dart';
+import '../../transactions/providers/transactions_provider.dart';
 
 class DashboardScreen extends ConsumerWidget {
   const DashboardScreen({super.key});
@@ -42,6 +44,11 @@ class DashboardScreen extends ConsumerWidget {
     }
     final summaryAsync = ref.watch(dashboardSummaryProvider);
     final streakState = ref.watch(streakProvider).valueOrNull;
+    // Pre-warm QuickAddSheet dependencies so opening QuickAdd is instant
+    ref.listen(accountsListProvider, (_, __) {});
+    ref.listen(categoriesByTypeProvider('expense'), (_, __) {});
+    ref.listen(categoriesByTypeProvider('income'), (_, __) {});
+    ref.listen(merchantRulesCacheProvider, (_, __) {});
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
@@ -123,7 +130,7 @@ class DashboardScreen extends ConsumerWidget {
           IconButton(
             icon: const Icon(Icons.tune_rounded, size: 22),
             tooltip: 'Settings',
-            onPressed: () => context.push('/settings'),
+            onPressed: () => context.go('/settings'),
           ),
           const SizedBox(width: 8),
         ],

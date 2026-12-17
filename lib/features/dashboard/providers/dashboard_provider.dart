@@ -33,41 +33,31 @@ class CategorySpendSummary {
 
 final dashboardSummaryProvider = StreamProvider<DashboardSummary>((ref) {
   final db = ref.watch(databaseProvider);
-  final now = DateTime.now();
-  final mStart = AppDateUtils.startOfMonth(now);
-  final mEnd = AppDateUtils.endOfMonth(now);
 
-  return db.watchRecentTransactions(limit: 1).asyncMap((_) async {
-    final balances = await db.calculateAllAccountBalances();
+  return db.watchDashboardTrigger().asyncMap((_) async {
+    final now = DateTime.now();
+    final mStart = AppDateUtils.startOfMonth(now);
+    final mEnd = AppDateUtils.endOfMonth(now);
+
+    final results = await Future.wait([
+      db.calculateAllAccountBalances(),
+      db.select(db.categories).get(),
+      db.getMonthlyAggregates(mStart, mEnd),
+    ]);
+
+    final balances = results[0] as Map<int, int>;
+    final categories = results[1] as List<Category>;
+    final monthAgg = results[2] as ({int incomeCents, int expenseCents, Map<int, int> categoryExpenseMap});
+
     final totalNet = balances.values.fold<int>(0, (sum, b) => sum + b);
-
-    final categories = await db.getCategories();
-    final thisMonthTx = await db.getTransactionsForDateRange(mStart, mEnd);
-
     final catMap = {for (var c in categories) c.id: c};
 
-    // Monthly Income & Expense
-    int inc = 0;
-    int exp = 0;
-    final Map<int, int> catSpendMap = {};
-
-    for (final t in thisMonthTx) {
-      if (t.transaction.type == 'income') {
-        inc += t.transaction.amountCents;
-      } else if (t.transaction.type == 'expense') {
-        exp += t.transaction.amountCents;
-        if (t.transaction.categoryId != null) {
-          final cid = t.transaction.categoryId!;
-          catSpendMap[cid] = (catSpendMap[cid] ?? 0) + t.transaction.amountCents;
-        }
-      }
-    }
-
+    final inc = monthAgg.incomeCents;
+    final exp = monthAgg.expenseCents;
     final net = inc - exp;
 
-    // Build top category spends
     final List<CategorySpendSummary> topCats = [];
-    catSpendMap.forEach((cid, amount) {
+    monthAgg.categoryExpenseMap.forEach((cid, amount) {
       final cat = catMap[cid];
       if (cat != null) {
         final pct = exp > 0 ? (amount / exp) : 0.0;

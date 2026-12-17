@@ -28,15 +28,35 @@ class TransactionsScreen extends ConsumerStatefulWidget {
 
 class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
   final TextEditingController _searchController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
   Timer? _searchDebounceTimer;
   bool _showFilterBar = false;
-  bool _filterRecurringOnly = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_onScroll);
+  }
 
   @override
   void dispose() {
     _searchDebounceTimer?.cancel();
+    _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 300) {
+      final currentLimit = ref.read(transactionPageLimitProvider);
+      final currentCount = ref.read(filteredTransactionsProvider).valueOrNull?.length ?? 0;
+      if (currentCount >= currentLimit) {
+        ref.read(transactionPageLimitProvider.notifier).state = currentLimit + 60;
+      }
+    }
   }
 
   void _onSearchChanged(String query) {
@@ -48,11 +68,35 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
     });
   }
 
-  Future<void> _exportFilteredTransactions(List<TransactionWithDetails> items) async {
-    if (items.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No transactions to export in current filter.')),
+  Future<void> _exportFilteredTransactions(List<TransactionWithDetails> visibleItems) async {
+    final limit = ref.read(transactionPageLimitProvider);
+    List<TransactionWithDetails> items = visibleItems;
+    if (visibleItems.length >= limit) {
+      final filter = ref.read(transactionFilterProvider);
+      final range = DateRange.fromFilter(
+        filter.dateRangeFilter,
+        customStart: filter.customStartDate,
+        customEnd: filter.customEndDate,
       );
+      items = await ref.read(databaseProvider).getTransactionsFilteredOnce(
+            startDate: filter.dateRangeFilter != DateRangeFilter.allTime ? range.start : null,
+            endDate: filter.dateRangeFilter != DateRangeFilter.allTime ? range.end : null,
+            accountId: filter.accountId,
+            categoryIds: filter.selectedCategoryIds,
+            types: filter.selectedTypes,
+            searchQuery: filter.searchQuery,
+            tag: filter.tag,
+            recurringOnly: filter.recurringOnly,
+            sortBy: filter.sortBy.name,
+          );
+    }
+
+    if (items.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No transactions to export in current filter.')),
+        );
+      }
       return;
     }
 
@@ -95,6 +139,8 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
   @override
   Widget build(BuildContext context) {
     final transactionsAsync = ref.watch(filteredTransactionsProvider);
+    final totalsAsync = ref.watch(filteredTransactionsTotalsProvider);
+    final pageLimit = ref.watch(transactionPageLimitProvider);
     final filter = ref.watch(transactionFilterProvider);
     final filterNotifier = ref.read(transactionFilterProvider.notifier);
     final currency = ref.watch(currencyProvider);
@@ -103,6 +149,11 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     final activeFilterCount = filter.activeFiltersCount;
+
+    int? resolvedTotalCount(List<TransactionWithDetails> items) {
+      if (items.length < pageLimit) return items.length;
+      return totalsAsync.valueOrNull?.count ?? items.length;
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -119,7 +170,7 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Text(
-                '${items.length} records',
+                '${resolvedTotalCount(items) ?? items.length} records',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
@@ -181,31 +232,36 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                   color: isDark ? AppColors.darkBorder : AppColors.lightBorder,
                 ),
               ),
-              child: TextField(
-                controller: _searchController,
-                style: const TextStyle(fontSize: 14.5),
-                decoration: InputDecoration(
-                  hintText: 'Search merchants, notes, amounts',
-                  hintStyle: TextStyle(
-                    fontSize: 14,
-                    color: isDark ? AppColors.darkTextMuted : AppColors.lightTextMuted,
-                  ),
-                  prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  suffixIcon: _searchController.text.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(Icons.close_rounded, size: 16),
-                          onPressed: () {
-                            _searchController.clear();
-                            _onSearchChanged('');
-                          },
-                        )
-                      : null,
-                ),
-                onChanged: _onSearchChanged,
+              child: ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _searchController,
+                builder: (context, value, _) {
+                  return TextField(
+                    controller: _searchController,
+                    style: const TextStyle(fontSize: 14.5),
+                    decoration: InputDecoration(
+                      hintText: 'Search merchants, notes, amounts',
+                      hintStyle: TextStyle(
+                        fontSize: 14,
+                        color: isDark ? AppColors.darkTextMuted : AppColors.lightTextMuted,
+                      ),
+                      prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      suffixIcon: value.text.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.close_rounded, size: 16),
+                              onPressed: () {
+                                _searchController.clear();
+                                _onSearchChanged('');
+                              },
+                            )
+                          : null,
+                    ),
+                    onChanged: _onSearchChanged,
+                  );
+                },
               ),
             ),
           ),
@@ -220,43 +276,27 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                 children: [
                   _buildQuickFilterPill(
                     label: 'All',
-                    isSelected: filter.selectedTypes.isEmpty && !_filterRecurringOnly,
-                    onTap: () {
-                      setState(() => _filterRecurringOnly = false);
-                      filterNotifier.clearTypes();
-                    },
+                    isSelected: filter.selectedTypes.isEmpty && !filter.recurringOnly,
+                    onTap: () => filterNotifier.clearTypes(),
                   ),
                   _buildQuickFilterPill(
                     label: 'Expenses',
                     isSelected: filter.selectedTypes.length == 1 &&
                         filter.selectedTypes.contains('expense') &&
-                        !_filterRecurringOnly,
-                    onTap: () {
-                      setState(() => _filterRecurringOnly = false);
-                      filterNotifier.setType('expense');
-                    },
+                        !filter.recurringOnly,
+                    onTap: () => filterNotifier.setType('expense'),
                   ),
                   _buildQuickFilterPill(
                     label: 'Income',
                     isSelected: filter.selectedTypes.length == 1 &&
                         filter.selectedTypes.contains('income') &&
-                        !_filterRecurringOnly,
-                    onTap: () {
-                      setState(() => _filterRecurringOnly = false);
-                      filterNotifier.setType('income');
-                    },
+                        !filter.recurringOnly,
+                    onTap: () => filterNotifier.setType('income'),
                   ),
                   _buildQuickFilterPill(
                     label: 'Recurring',
-                    isSelected: _filterRecurringOnly,
-                    onTap: () {
-                      setState(() {
-                        _filterRecurringOnly = !_filterRecurringOnly;
-                        if (_filterRecurringOnly) {
-                          filterNotifier.clearTypes();
-                        }
-                      });
-                    },
+                    isSelected: filter.recurringOnly,
+                    onTap: () => filterNotifier.toggleRecurringOnly(),
                   ),
                 ],
               ),
@@ -623,8 +663,12 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
           // Filtered Summary Header
           transactionsAsync.when(
             data: (items) {
-              final income = items.where((i) => i.transaction.type == 'income').fold<int>(0, (sum, i) => sum + i.transaction.amountCents);
-              final expense = items.where((i) => i.transaction.type == 'expense').fold<int>(0, (sum, i) => sum + i.transaction.amountCents);
+              final totals = (items.length >= pageLimit) ? totalsAsync.valueOrNull : null;
+              final totalCount = totals?.count ?? items.length;
+              final income = totals?.incomeCents ??
+                  items.where((i) => i.transaction.type == 'income').fold<int>(0, (sum, i) => sum + i.transaction.amountCents);
+              final expense = totals?.expenseCents ??
+                  items.where((i) => i.transaction.type == 'expense').fold<int>(0, (sum, i) => sum + i.transaction.amountCents);
               final net = income - expense;
 
               return Container(
@@ -639,34 +683,41 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      '${items.length} records',
+                      '$totalCount records',
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
                         color: isDark ? AppColors.darkTextMuted : AppColors.lightTextMuted,
                       ),
                     ),
-                    Row(
-                      children: [
-                        Text(
-                          '+${CurrencyFormatter.formatCents(income, symbol: currency.symbol)}',
-                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.income),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: Row(
+                          children: [
+                            Text(
+                              '+${CurrencyFormatter.formatCents(income, symbol: currency.symbol)}',
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.income),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '-${CurrencyFormatter.formatCents(expense, symbol: currency.symbol)}',
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.expense),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '(${CurrencyFormatter.formatCents(net, symbol: currency.symbol, showSign: true)})',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: net >= 0 ? AppColors.income : AppColors.expense,
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 8),
-                        Text(
-                          '-${CurrencyFormatter.formatCents(expense, symbol: currency.symbol)}',
-                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.expense),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          '(${CurrencyFormatter.formatCents(net, symbol: currency.symbol, showSign: true)})',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: net >= 0 ? AppColors.income : AppColors.expense,
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ],
                 ),
@@ -679,14 +730,7 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
           // Transactions List Grouped by Date
           Expanded(
             child: transactionsAsync.when(
-              data: (rawItems) {
-                final items = _filterRecurringOnly
-                    ? rawItems
-                        .where((i) =>
-                            i.transaction.isRecurring || i.transaction.recurringId != null)
-                        .toList()
-                    : rawItems;
-
+              data: (items) {
                 if (items.isEmpty) {
                   return Center(
                     child: Column(
@@ -700,7 +744,7 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                         const SizedBox(height: 8),
                         TextButton(
                           onPressed: () {
-                            setState(() => _filterRecurringOnly = false);
+                            _searchController.clear();
                             filterNotifier.reset();
                           },
                           child: const Text('Reset All Filters',
@@ -711,29 +755,19 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                   );
                 }
 
-                // Group transactions by calendar day
+                // Group transactions by calendar day using cached DateFormat
                 final grouped = <String, List<TransactionWithDetails>>{};
                 final now = DateTime.now();
-                final today = DateTime(now.year, now.month, now.day);
-                final yesterday = today.subtract(const Duration(days: 1));
 
                 for (final item in items) {
-                  final d = item.transaction.date;
-                  final itemDate = DateTime(d.year, d.month, d.day);
-                  String dateHeader;
-                  if (itemDate.isAtSameMomentAs(today)) {
-                    dateHeader = 'TODAY';
-                  } else if (itemDate.isAtSameMomentAs(yesterday)) {
-                    dateHeader = 'YESTERDAY';
-                  } else {
-                    dateHeader = DateFormat('EEE, MMM d').format(d).toUpperCase();
-                  }
+                  final dateHeader = AppDateUtils.formatGroupHeader(item.transaction.date, now);
                   grouped.putIfAbsent(dateHeader, () => []).add(item);
                 }
 
                 final dateHeaders = grouped.keys.toList();
 
                 return ListView.builder(
+                  controller: _scrollController,
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 88),
                   itemCount: dateHeaders.length,
                   itemBuilder: (context, groupIndex) {
@@ -972,7 +1006,7 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        '${cat?.name ?? (isTransfer ? 'Transfer' : 'General')} · ${account.name} · ${DateFormat('MMM d, h:mm a').format(tx.date)}${isTransfer && tx.feeCents > 0 ? ' · Fee: ${CurrencyFormatter.formatCents(tx.feeCents, symbol: currency.symbol)}' : ''}',
+                        '${cat?.name ?? (isTransfer ? 'Transfer' : 'General')} · ${account.name} · ${AppDateUtils.formatShortDate(tx.date)}${isTransfer && tx.feeCents > 0 ? ' · Fee: ${CurrencyFormatter.formatCents(tx.feeCents, symbol: currency.symbol)}' : ''}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -1001,7 +1035,7 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      DateFormat('h:mm a').format(tx.date),
+                      AppDateUtils.formatTime(tx.date),
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w500,

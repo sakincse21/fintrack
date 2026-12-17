@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import 'package:google_fonts/google_fonts.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/services/widget_launch_service.dart';
 
@@ -27,7 +26,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
 
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1400),
+      duration: const Duration(milliseconds: 400),
     );
 
     _fadeAnimation = CurvedAnimation(
@@ -54,12 +53,12 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
 
     _controller.forward();
 
-    // Navigate to dashboard after animation + brief pause if autoNavigate is enabled
+    // Navigate to dashboard immediately on widget launch or after a brief animation
     if (widget.autoNavigate) {
       final hasPendingWidgetLaunch = WidgetLaunchService.pendingType != null;
       final duration = hasPendingWidgetLaunch
-          ? const Duration(milliseconds: 300)
-          : const Duration(milliseconds: 1800);
+          ? Duration.zero
+          : const Duration(milliseconds: 450);
 
       _navTimer = Timer(duration, () {
         if (mounted) {
@@ -146,6 +145,8 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                           'assets/icon/app_icon.png',
                           width: 88,
                           height: 88,
+                          cacheWidth: 264,
+                          cacheHeight: 264,
                           fit: BoxFit.cover,
                           errorBuilder: (context, error, stackTrace) {
                             return Container(
@@ -172,7 +173,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                         children: [
                           Text(
                             'FinTrack',
-                            style: GoogleFonts.plusJakartaSans(
+                            style: TextStyle(
                               fontSize: 28,
                               fontWeight: FontWeight.w800,
                               letterSpacing: -0.6,
@@ -182,7 +183,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                           const SizedBox(height: 4),
                           Text(
                             'Smart Financial Tracking',
-                            style: GoogleFonts.plusJakartaSans(
+                            style: TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w600,
                               color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,

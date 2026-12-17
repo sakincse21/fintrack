@@ -1,6 +1,8 @@
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
 import '../constants/default_categories.dart';
+import '../utils/currency_formatter.dart';
+import '../utils/date_utils.dart';
 
 part 'database.g.dart';
 
@@ -166,19 +168,23 @@ class BudgetWithCategory {
   final Budget budget;
   final Category category;
   final int spentCents;
+  final int rolloverCents;
 
   BudgetWithCategory({
     required this.budget,
     required this.category,
     required this.spentCents,
+    this.rolloverCents = 0,
   });
 
-  double get progress =>
-      budget.amountCents > 0 ? (spentCents / budget.amountCents).clamp(0.0, 2.0) : 0.0;
+  int get effectiveLimitCents => budget.amountCents + rolloverCents;
 
-  int get remainingCents => budget.amountCents - spentCents;
-  bool get isExceeded => spentCents > budget.amountCents;
-  bool get isWarning => spentCents >= (budget.amountCents * 0.8) && !isExceeded;
+  double get progress =>
+      effectiveLimitCents > 0 ? (spentCents / effectiveLimitCents).clamp(0.0, 2.0) : 0.0;
+
+  int get remainingCents => effectiveLimitCents - spentCents;
+  bool get isExceeded => spentCents > effectiveLimitCents;
+  bool get isWarning => spentCents >= (effectiveLimitCents * 0.8) && !isExceeded;
 }
 
 // Category with pre-aggregated transaction count
@@ -260,16 +266,28 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 5;
 
   static QueryExecutor _openConnection() {
     return driftDatabase(name: 'fintrack_db');
+  }
+
+  Future<void> _createIndices() async {
+    await customStatement('CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(date, deleted_at);');
+    await customStatement('CREATE INDEX IF NOT EXISTS idx_transactions_account ON transactions(account_id, deleted_at);');
+    await customStatement('CREATE INDEX IF NOT EXISTS idx_transactions_to_account ON transactions(to_account_id, deleted_at);');
+    await customStatement('CREATE INDEX IF NOT EXISTS idx_transactions_category ON transactions(category_id, deleted_at);');
+    await customStatement('CREATE INDEX IF NOT EXISTS idx_transactions_type ON transactions(type, deleted_at);');
+    await customStatement('CREATE INDEX IF NOT EXISTS idx_loans_person ON loans(person_id, is_settled);');
+    await customStatement('CREATE INDEX IF NOT EXISTS idx_loans_settled ON loans(is_settled);');
+    await customStatement('CREATE INDEX IF NOT EXISTS idx_loan_payments_loan ON loan_payments(loan_id);');
   }
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
         onCreate: (m) async {
           await m.createAll();
+          await _createIndices();
           await seedDefaultData();
         },
         onUpgrade: (m, from, to) async {
@@ -286,31 +304,17 @@ class AppDatabase extends _$AppDatabase {
           if (from < 4) {
             await m.addColumn(transactions, transactions.feeCents);
           }
+          if (from < 5) {
+            await _createIndices();
+          }
         },
         beforeOpen: (details) async {
-          // Create high-performance indices for sub-millisecond filtering and reports
-          await customStatement('CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(date, deleted_at);');
-          await customStatement('CREATE INDEX IF NOT EXISTS idx_transactions_account ON transactions(account_id, deleted_at);');
-          await customStatement('CREATE INDEX IF NOT EXISTS idx_transactions_to_account ON transactions(to_account_id, deleted_at);');
-          await customStatement('CREATE INDEX IF NOT EXISTS idx_transactions_category ON transactions(category_id, deleted_at);');
-          await customStatement('CREATE INDEX IF NOT EXISTS idx_transactions_type ON transactions(type, deleted_at);');
-          await customStatement('CREATE INDEX IF NOT EXISTS idx_loans_person ON loans(person_id, is_settled);');
-          await customStatement('CREATE INDEX IF NOT EXISTS idx_loans_settled ON loans(is_settled);');
-          await customStatement('CREATE INDEX IF NOT EXISTS idx_loan_payments_loan ON loan_payments(loan_id);');
           await customStatement('PRAGMA foreign_keys = ON;');
-
-          // Fallback schema safety
-          await customStatement('CREATE TABLE IF NOT EXISTS streak_states (id INTEGER PRIMARY KEY AUTOINCREMENT, current_streak INTEGER NOT NULL DEFAULT 0, longest_streak INTEGER NOT NULL DEFAULT 0, last_logged_date TEXT, grace_misses_used INTEGER NOT NULL DEFAULT 0, grace_misses_month TEXT, freeze_available INTEGER NOT NULL DEFAULT 2);');
-          await customStatement('CREATE TABLE IF NOT EXISTS milestones_achieved (id INTEGER PRIMARY KEY AUTOINCREMENT, milestone_key TEXT NOT NULL UNIQUE, achieved_at TEXT NOT NULL);');
-          await customStatement('CREATE TABLE IF NOT EXISTS people (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT);');
-          await customStatement('CREATE TABLE IF NOT EXISTS loans (id INTEGER PRIMARY KEY AUTOINCREMENT, person_id INTEGER NOT NULL REFERENCES people(id), type TEXT NOT NULL, amount_cents INTEGER NOT NULL, account_id INTEGER NOT NULL REFERENCES accounts(id), created_at INTEGER NOT NULL, due_date INTEGER, reminder_option TEXT NOT NULL DEFAULT \'none\', note TEXT, is_settled INTEGER NOT NULL DEFAULT 0, settled_at INTEGER);');
-          await customStatement('CREATE TABLE IF NOT EXISTS loan_payments (id INTEGER PRIMARY KEY AUTOINCREMENT, loan_id INTEGER NOT NULL REFERENCES loans(id), amount_cents INTEGER NOT NULL, account_id INTEGER NOT NULL REFERENCES accounts(id), paid_at INTEGER NOT NULL, note TEXT);');
           try {
-            await customStatement('ALTER TABLE recurring_rules ADD COLUMN is_subscription INTEGER NOT NULL DEFAULT 0;');
+            await customStatement('PRAGMA journal_mode = WAL;');
           } catch (_) {}
-          try {
-            await customStatement('ALTER TABLE transactions ADD COLUMN fee_cents INTEGER NOT NULL DEFAULT 0;');
-          } catch (_) {}
+          await customStatement('PRAGMA synchronous = NORMAL;');
+          await customStatement('PRAGMA temp_store = MEMORY;');
         },
       );
 
@@ -400,7 +404,8 @@ class AppDatabase extends _$AppDatabase {
     });
   }
 
-  Stream<List<TransactionWithDetails>> watchTransactionsFiltered({
+  void _applyTransactionFilters(
+    JoinedSelectStatement query, {
     DateTime? startDate,
     DateTime? endDate,
     int? accountId,
@@ -410,16 +415,8 @@ class AppDatabase extends _$AppDatabase {
     Iterable<String>? types,
     String? searchQuery,
     String? tag,
+    bool recurringOnly = false,
   }) {
-    final query = select(transactions).join([
-      innerJoin(accounts, accounts.id.equalsExp(transactions.accountId)),
-      leftOuterJoin(categories, categories.id.equalsExp(transactions.categoryId)),
-      leftOuterJoin(
-        alias(accounts, 'to_acc'),
-        alias(accounts, 'to_acc').id.equalsExp(transactions.toAccountId),
-      ),
-    ])..where(transactions.deletedAt.isNull());
-
     if (startDate != null) {
       query.where(transactions.date.isBiggerOrEqualValue(startDate));
     }
@@ -439,15 +436,84 @@ class AppDatabase extends _$AppDatabase {
     } else if (type != null && type.isNotEmpty && type != 'all') {
       query.where(transactions.type.equals(type));
     }
+    if (recurringOnly) {
+      query.where(transactions.isRecurring.equals(true) | transactions.recurringId.isNotNull());
+    }
     if (searchQuery != null && searchQuery.trim().isNotEmpty) {
-      final term = '%${searchQuery.trim().toLowerCase()}%';
-      query.where(transactions.note.lower().like(term));
+      final clean = searchQuery.trim();
+      final term = '%${clean.toLowerCase()}%';
+      var searchExpr = transactions.note.lower().like(term) |
+          categories.name.lower().like(term) |
+          accounts.name.lower().like(term) |
+          transactions.tagIds.lower().like(term);
+
+      final parsedCents = CurrencyFormatter.parseAmountToCents(clean);
+      if (parsedCents != null && parsedCents > 0) {
+        searchExpr = searchExpr | transactions.amountCents.equals(parsedCents);
+      }
+      query.where(searchExpr);
     }
     if (tag != null && tag.trim().isNotEmpty) {
       query.where(transactions.tagIds.like('%$tag%'));
     }
+  }
 
-    query.orderBy([OrderingTerm.desc(transactions.date), OrderingTerm.desc(transactions.id)]);
+  Stream<List<TransactionWithDetails>> watchTransactionsFiltered({
+    DateTime? startDate,
+    DateTime? endDate,
+    int? accountId,
+    int? categoryId,
+    Iterable<int>? categoryIds,
+    String? type,
+    Iterable<String>? types,
+    String? searchQuery,
+    String? tag,
+    bool recurringOnly = false,
+    String sortBy = 'dateDesc',
+    int? limit,
+  }) {
+    final query = select(transactions).join([
+      innerJoin(accounts, accounts.id.equalsExp(transactions.accountId)),
+      leftOuterJoin(categories, categories.id.equalsExp(transactions.categoryId)),
+      leftOuterJoin(
+        alias(accounts, 'to_acc'),
+        alias(accounts, 'to_acc').id.equalsExp(transactions.toAccountId),
+      ),
+    ])..where(transactions.deletedAt.isNull());
+
+    _applyTransactionFilters(
+      query,
+      startDate: startDate,
+      endDate: endDate,
+      accountId: accountId,
+      categoryId: categoryId,
+      categoryIds: categoryIds,
+      type: type,
+      types: types,
+      searchQuery: searchQuery,
+      tag: tag,
+      recurringOnly: recurringOnly,
+    );
+
+    switch (sortBy) {
+      case 'dateAsc':
+        query.orderBy([OrderingTerm.asc(transactions.date), OrderingTerm.asc(transactions.id)]);
+        break;
+      case 'amountDesc':
+        query.orderBy([OrderingTerm.desc(transactions.amountCents), OrderingTerm.desc(transactions.date)]);
+        break;
+      case 'amountAsc':
+        query.orderBy([OrderingTerm.asc(transactions.amountCents), OrderingTerm.desc(transactions.date)]);
+        break;
+      case 'dateDesc':
+      default:
+        query.orderBy([OrderingTerm.desc(transactions.date), OrderingTerm.desc(transactions.id)]);
+        break;
+    }
+
+    if (limit != null) {
+      query.limit(limit);
+    }
 
     return query.watch().map((rows) {
       return rows.map((row) {
@@ -459,6 +525,185 @@ class AppDatabase extends _$AppDatabase {
         );
       }).toList();
     });
+  }
+
+  Future<List<TransactionWithDetails>> getTransactionsFilteredOnce({
+    DateTime? startDate,
+    DateTime? endDate,
+    int? accountId,
+    Iterable<int>? categoryIds,
+    Iterable<String>? types,
+    String? searchQuery,
+    String? tag,
+    bool recurringOnly = false,
+    String sortBy = 'dateDesc',
+  }) {
+    final query = select(transactions).join([
+      innerJoin(accounts, accounts.id.equalsExp(transactions.accountId)),
+      leftOuterJoin(categories, categories.id.equalsExp(transactions.categoryId)),
+      leftOuterJoin(
+        alias(accounts, 'to_acc'),
+        alias(accounts, 'to_acc').id.equalsExp(transactions.toAccountId),
+      ),
+    ])..where(transactions.deletedAt.isNull());
+
+    _applyTransactionFilters(
+      query,
+      startDate: startDate,
+      endDate: endDate,
+      accountId: accountId,
+      categoryIds: categoryIds,
+      types: types,
+      searchQuery: searchQuery,
+      tag: tag,
+      recurringOnly: recurringOnly,
+    );
+
+    switch (sortBy) {
+      case 'dateAsc':
+        query.orderBy([OrderingTerm.asc(transactions.date), OrderingTerm.asc(transactions.id)]);
+        break;
+      case 'amountDesc':
+        query.orderBy([OrderingTerm.desc(transactions.amountCents), OrderingTerm.desc(transactions.date)]);
+        break;
+      case 'amountAsc':
+        query.orderBy([OrderingTerm.asc(transactions.amountCents), OrderingTerm.desc(transactions.date)]);
+        break;
+      case 'dateDesc':
+      default:
+        query.orderBy([OrderingTerm.desc(transactions.date), OrderingTerm.desc(transactions.id)]);
+        break;
+    }
+
+    return query.get().then((rows) => rows.map((row) {
+          return TransactionWithDetails(
+            transaction: row.readTable(transactions),
+            account: row.readTable(accounts),
+            category: row.readTableOrNull(categories),
+            toAccount: row.readTableOrNull(alias(accounts, 'to_acc')),
+          );
+        }).toList());
+  }
+
+  Stream<({int count, int incomeCents, int expenseCents})> watchFilteredTransactionTotals({
+    DateTime? startDate,
+    DateTime? endDate,
+    int? accountId,
+    Iterable<int>? categoryIds,
+    Iterable<String>? types,
+    String? searchQuery,
+    String? tag,
+    bool recurringOnly = false,
+  }) {
+    final query = select(transactions).join([
+      innerJoin(accounts, accounts.id.equalsExp(transactions.accountId), useColumns: false),
+      leftOuterJoin(categories, categories.id.equalsExp(transactions.categoryId), useColumns: false),
+    ])..where(transactions.deletedAt.isNull());
+
+    _applyTransactionFilters(
+      query,
+      startDate: startDate,
+      endDate: endDate,
+      accountId: accountId,
+      categoryIds: categoryIds,
+      types: types,
+      searchQuery: searchQuery,
+      tag: tag,
+      recurringOnly: recurringOnly,
+    );
+
+    return query.watch().map((rows) {
+      int inc = 0;
+      int exp = 0;
+      for (final row in rows) {
+        final tx = row.readTable(transactions);
+        if (tx.type == 'income') {
+          inc += tx.amountCents;
+        } else if (tx.type == 'expense') {
+          exp += tx.amountCents;
+        }
+      }
+      return (count: rows.length, incomeCents: inc, expenseCents: exp);
+    });
+  }
+
+  Future<List<({DateTime date, String type, int amountCents})>> getTransactionFlowPointsForDateRange(
+    DateTime start,
+    DateTime end, {
+    Set<int>? accountIds,
+    Set<int>? categoryIds,
+    String? type,
+  }) async {
+    final query = selectOnly(transactions)
+      ..addColumns([transactions.date, transactions.type, transactions.amountCents])
+      ..where(transactions.deletedAt.isNull())
+      ..where(transactions.date.isBiggerOrEqualValue(start))
+      ..where(transactions.date.isSmallerOrEqualValue(end));
+
+    if (accountIds != null && accountIds.isNotEmpty) {
+      query.where(transactions.accountId.isIn(accountIds) | transactions.toAccountId.isIn(accountIds));
+    }
+    if (categoryIds != null && categoryIds.isNotEmpty) {
+      query.where(transactions.categoryId.isIn(categoryIds));
+    }
+    if (type != null && type != 'all') {
+      query.where(transactions.type.equals(type));
+    }
+
+    final rows = await query.get();
+    return rows.map((r) {
+      return (
+        date: r.read(transactions.date)!,
+        type: r.read(transactions.type)!,
+        amountCents: r.read(transactions.amountCents)!,
+      );
+    }).toList();
+  }
+
+  /// Fast SQL-aggregated monthly income, expense, and per-category expense totals for Dashboard
+  Future<({int incomeCents, int expenseCents, Map<int, int> categoryExpenseMap})> getMonthlyAggregates(
+    DateTime start,
+    DateTime end,
+  ) async {
+    final sumCol = transactions.amountCents.sum();
+    final query = selectOnly(transactions)
+      ..addColumns([transactions.type, transactions.categoryId, sumCol])
+      ..where(
+        transactions.deletedAt.isNull() &
+            transactions.date.isBiggerOrEqualValue(start) &
+            transactions.date.isSmallerOrEqualValue(end),
+      )
+      ..groupBy([transactions.type, transactions.categoryId]);
+
+    final rows = await query.get();
+    int inc = 0;
+    int exp = 0;
+    final catMap = <int, int>{};
+
+    for (final r in rows) {
+      final type = r.read(transactions.type);
+      final catId = r.read(transactions.categoryId);
+      final total = r.read(sumCol) ?? 0;
+
+      if (type == 'income') {
+        inc += total;
+      } else if (type == 'expense') {
+        exp += total;
+        if (catId != null) {
+          catMap[catId] = (catMap[catId] ?? 0) + total;
+        }
+      }
+    }
+
+    return (incomeCents: inc, expenseCents: exp, categoryExpenseMap: catMap);
+  }
+
+  /// Reactive stream trigger for dashboard / reports watching transaction, account, and category mutations
+  Stream<int> watchDashboardTrigger() {
+    return customSelect(
+      'SELECT 1',
+      readsFrom: {transactions, accounts, categories},
+    ).watch().map((_) => 1);
   }
 
   Future<List<TransactionWithDetails>> getTransactionsForDateRange(
@@ -617,6 +862,32 @@ class AppDatabase extends _$AppDatabase {
     return balances;
   }
 
+  /// Reactive stream of all active account balances reacting to both account and transaction mutations
+  Stream<Map<int, int>> watchAllAccountBalances() {
+    return customSelect(
+      'SELECT 1',
+      readsFrom: {accounts, transactions},
+    ).watch().asyncMap((_) => calculateAllAccountBalances());
+  }
+
+  /// Reactive stream of active accounts paired with their SQL-computed balances
+  Stream<List<({Account account, int balanceCents})>> watchAccountsWithBalances() {
+    return customSelect(
+      'SELECT 1',
+      readsFrom: {accounts, transactions},
+    ).watch().asyncMap((_) async {
+      final results = await Future.wait([
+        getAllAccounts(),
+        calculateAllAccountBalances(),
+      ]);
+      final accs = results[0] as List<Account>;
+      final balances = results[1] as Map<int, int>;
+      return accs
+          .map((a) => (account: a, balanceCents: balances[a.id] ?? a.initialBalanceCents))
+          .toList();
+    });
+  }
+
   // --- Categories Queries ---
 
   Stream<List<CategoryWithCount>> watchCategoriesWithCounts({String? type}) {
@@ -707,32 +978,84 @@ class AppDatabase extends _$AppDatabase {
   }
 
   Future<int> reassignCategoryTransactions(int oldCategoryId, int newCategoryId) async {
-    return (update(transactions)..where((t) => t.categoryId.equals(oldCategoryId)))
-        .write(TransactionsCompanion(categoryId: Value(newCategoryId)));
+    return transaction(() async {
+      await (update(recurringRules)..where((r) => r.categoryId.equals(oldCategoryId)))
+          .write(RecurringRulesCompanion(categoryId: Value(newCategoryId)));
+      return (update(transactions)..where((t) => t.categoryId.equals(oldCategoryId)))
+          .write(TransactionsCompanion(categoryId: Value(newCategoryId)));
+    });
   }
 
   Future<int> deleteCategory(int categoryId) async {
-    await (delete(budgets)..where((b) => b.categoryId.equals(categoryId))).go();
-    await (delete(merchantRules)..where((m) => m.categoryId.equals(categoryId))).go();
-    return (delete(categories)..where((c) => c.id.equals(categoryId))).go();
+    return transaction(() async {
+      // Nullify any lingering FK references (e.g. soft-deleted transactions or recurring rules)
+      await (update(transactions)..where((t) => t.categoryId.equals(categoryId)))
+          .write(const TransactionsCompanion(categoryId: Value(null)));
+      await (update(recurringRules)..where((r) => r.categoryId.equals(categoryId)))
+          .write(const RecurringRulesCompanion(categoryId: Value(null)));
+      await (delete(budgets)..where((b) => b.categoryId.equals(categoryId))).go();
+      await (delete(merchantRules)..where((m) => m.categoryId.equals(categoryId))).go();
+      return (delete(categories)..where((c) => c.id.equals(categoryId))).go();
+    });
+  }
+
+  Future<void> reassignAndDeleteCategory(int oldCategoryId, int newCategoryId) async {
+    await transaction(() async {
+      await (update(recurringRules)..where((r) => r.categoryId.equals(oldCategoryId)))
+          .write(RecurringRulesCompanion(categoryId: Value(newCategoryId)));
+      await (update(transactions)..where((t) => t.categoryId.equals(oldCategoryId)))
+          .write(TransactionsCompanion(categoryId: Value(newCategoryId)));
+      await (delete(budgets)..where((b) => b.categoryId.equals(oldCategoryId))).go();
+      await (delete(merchantRules)..where((m) => m.categoryId.equals(oldCategoryId))).go();
+      await (delete(categories)..where((c) => c.id.equals(oldCategoryId))).go();
+    });
   }
 
   // --- Merchant Rules & Auto-categorization ---
 
   Stream<List<MerchantRule>> watchMerchantRules() => select(merchantRules).watch();
 
-  Future<Category?> findCategoryByMerchant(String note) async {
+  /// Reactive stream of merchant rules joined with category type, pre-sorted longest-keyword-first
+  Stream<List<({String keyword, int categoryId, String categoryType})>> watchMerchantRulesWithCategory() {
+    final query = select(merchantRules).join([
+      innerJoin(categories, categories.id.equalsExp(merchantRules.categoryId)),
+    ]);
+
+    return query.watch().map((rows) {
+      final list = rows.map((row) {
+        final rule = row.readTable(merchantRules);
+        final cat = row.readTable(categories);
+        return (
+          keyword: rule.keyword.toLowerCase(),
+          categoryId: rule.categoryId,
+          categoryType: cat.type,
+        );
+      }).toList()
+        ..sort((a, b) => b.keyword.length.compareTo(a.keyword.length));
+      return list;
+    });
+  }
+
+  Future<Category?> findCategoryByMerchant(String note, {String? type}) async {
     if (note.trim().isEmpty) return null;
     final lower = note.trim().toLowerCase();
 
-    final rules = await select(merchantRules).get();
-    // Sort rules by keyword length descending (most specific match first)
-    rules.sort((a, b) => b.keyword.length.compareTo(a.keyword.length));
+    final query = select(merchantRules).join([
+      innerJoin(categories, categories.id.equalsExp(merchantRules.categoryId)),
+    ]);
+    if (type != null && type.isNotEmpty) {
+      query.where(categories.type.equals(type));
+    }
 
-    for (final rule in rules) {
-      if (lower.contains(rule.keyword.toLowerCase())) {
-        return (select(categories)..where((c) => c.id.equals(rule.categoryId)))
-            .getSingleOrNull();
+    final rows = await query.get();
+    final pairs = rows
+        .map((r) => (rule: r.readTable(merchantRules), category: r.readTable(categories)))
+        .toList()
+      ..sort((a, b) => b.rule.keyword.length.compareTo(a.rule.keyword.length));
+
+    for (final p in pairs) {
+      if (lower.contains(p.rule.keyword.toLowerCase())) {
+        return p.category;
       }
     }
     return null;
@@ -752,42 +1075,171 @@ class AppDatabase extends _$AppDatabase {
 
   // --- Budgets ---
 
+  ({DateTime start, DateTime end, DateTime prevStart, DateTime prevEnd}) _resolveBudgetWindow(
+    String period,
+    DateTime monthDate,
+  ) {
+    switch (period.toLowerCase()) {
+      case 'weekly':
+        final now = DateTime.now();
+        final anchor = (monthDate.year == now.year && monthDate.month == now.month)
+            ? now
+            : DateTime(monthDate.year, monthDate.month, 1);
+        final weekStart = AppDateUtils.startOfDay(anchor.subtract(Duration(days: anchor.weekday - 1)));
+        final weekEnd = AppDateUtils.endOfDay(weekStart.add(const Duration(days: 6)));
+        return (
+          start: weekStart,
+          end: weekEnd,
+          prevStart: weekStart.subtract(const Duration(days: 7)),
+          prevEnd: weekEnd.subtract(const Duration(days: 7)),
+        );
+      case 'yearly':
+        return (
+          start: AppDateUtils.startOfYear(monthDate),
+          end: AppDateUtils.endOfYear(monthDate),
+          prevStart: AppDateUtils.startOfYear(DateTime(monthDate.year - 1, 1, 1)),
+          prevEnd: AppDateUtils.endOfYear(DateTime(monthDate.year - 1, 1, 1)),
+        );
+      case 'monthly':
+      default:
+        final prevMonth = DateTime(monthDate.year, monthDate.month - 1, 1);
+        return (
+          start: AppDateUtils.startOfMonth(monthDate),
+          end: AppDateUtils.endOfMonth(monthDate),
+          prevStart: AppDateUtils.startOfMonth(prevMonth),
+          prevEnd: AppDateUtils.endOfMonth(prevMonth),
+        );
+    }
+  }
+
+  Future<Map<int, int>> _sumExpensesByCategory(DateTime start, DateTime end) async {
+    final sumCol = transactions.amountCents.sum();
+    final query = selectOnly(transactions)
+      ..addColumns([transactions.categoryId, sumCol])
+      ..where(
+        transactions.type.equals('expense') &
+            transactions.deletedAt.isNull() &
+            transactions.categoryId.isNotNull() &
+            transactions.date.isBiggerOrEqualValue(start) &
+            transactions.date.isSmallerOrEqualValue(end),
+      )
+      ..groupBy([transactions.categoryId]);
+
+    final rows = await query.get();
+    final map = <int, int>{};
+    for (final r in rows) {
+      final cid = r.read(transactions.categoryId);
+      if (cid != null) {
+        map[cid] = r.read(sumCol) ?? 0;
+      }
+    }
+    return map;
+  }
+
   Stream<List<BudgetWithCategory>> watchBudgetsWithProgress(DateTime monthDate) {
-    final start = DateTime(monthDate.year, monthDate.month, 1);
-    final end = DateTime(monthDate.year, monthDate.month + 1, 0, 23, 59, 59);
+    return customSelect(
+      'SELECT 1',
+      readsFrom: {budgets, categories, transactions},
+    ).watch().asyncMap((_) async {
+      final budgetRows = await select(budgets).join([
+        innerJoin(categories, categories.id.equalsExp(budgets.categoryId)),
+      ]).get();
 
-    final query = select(budgets).join([
-      innerJoin(categories, categories.id.equalsExp(budgets.categoryId)),
-    ]);
+      if (budgetRows.isEmpty) return <BudgetWithCategory>[];
 
-    return query.watch().asyncMap((rows) async {
-      final List<BudgetWithCategory> result = [];
+      // Cache SQL expense aggregations by window key so N budgets run only 1-2 queries total
+      final spentCache = <String, Future<Map<int, int>>>{};
+      Future<Map<int, int>> getSpentMap(DateTime s, DateTime e) {
+        final key = '${s.millisecondsSinceEpoch}_${e.millisecondsSinceEpoch}';
+        return spentCache.putIfAbsent(key, () => _sumExpensesByCategory(s, e));
+      }
 
-      for (final row in rows) {
+      final parsedItems = budgetRows.map((row) {
         final budget = row.readTable(budgets);
         final category = row.readTable(categories);
+        final win = _resolveBudgetWindow(budget.period, monthDate);
+        return (budget: budget, category: category, window: win);
+      }).toList();
 
-        // Sum expenses for this category in the month
-        final txList = await (select(transactions)
-              ..where((t) =>
-                  t.categoryId.equals(category.id) &
-                  t.type.equals('expense') &
-                  t.deletedAt.isNull() &
-                  t.date.isBiggerOrEqualValue(start) &
-                  t.date.isSmallerOrEqualValue(end)))
-            .get();
+      // Trigger queries per distinct period window
+      for (final item in parsedItems) {
+        getSpentMap(item.window.start, item.window.end);
+        if (item.budget.rolloverEnabled) {
+          getSpentMap(item.window.prevStart, item.window.prevEnd);
+        }
+      }
 
-        final spent = txList.fold<int>(0, (sum, tx) => sum + tx.amountCents);
+      final List<BudgetWithCategory> result = [];
+      for (final item in parsedItems) {
+        final curMap = await getSpentMap(item.window.start, item.window.end);
+        final spent = curMap[item.category.id] ?? 0;
+
+        int rollover = 0;
+        if (item.budget.rolloverEnabled) {
+          final prevMap = await getSpentMap(item.window.prevStart, item.window.prevEnd);
+          final prevSpent = prevMap[item.category.id] ?? 0;
+          final unspent = item.budget.amountCents - prevSpent;
+          if (unspent > 0) {
+            rollover = unspent.clamp(0, item.budget.amountCents);
+          }
+        }
 
         result.add(BudgetWithCategory(
-          budget: budget,
-          category: category,
+          budget: item.budget,
+          category: item.category,
           spentCents: spent,
+          rolloverCents: rollover,
         ));
       }
 
       return result;
     });
+  }
+
+  /// Fast single-category SQL budget progress check for post-save alert notifications
+  Future<BudgetWithCategory?> getBudgetProgressForCategory(int categoryId, DateTime txDate) async {
+    final row = await (select(budgets).join([
+      innerJoin(categories, categories.id.equalsExp(budgets.categoryId)),
+    ])..where(budgets.categoryId.equals(categoryId)))
+        .getSingleOrNull();
+
+    if (row == null) return null;
+
+    final budget = row.readTable(budgets);
+    final category = row.readTable(categories);
+    final win = _resolveBudgetWindow(budget.period, txDate);
+
+    Future<int> sumForWindow(DateTime start, DateTime end) async {
+      final sumCol = transactions.amountCents.sum();
+      final q = selectOnly(transactions)
+        ..addColumns([sumCol])
+        ..where(
+          transactions.categoryId.equals(categoryId) &
+              transactions.type.equals('expense') &
+              transactions.deletedAt.isNull() &
+              transactions.date.isBiggerOrEqualValue(start) &
+              transactions.date.isSmallerOrEqualValue(end),
+        );
+      final res = await q.getSingle();
+      return res.read(sumCol) ?? 0;
+    }
+
+    final spent = await sumForWindow(win.start, win.end);
+    int rollover = 0;
+    if (budget.rolloverEnabled) {
+      final prevSpent = await sumForWindow(win.prevStart, win.prevEnd);
+      final unspent = budget.amountCents - prevSpent;
+      if (unspent > 0) {
+        rollover = unspent.clamp(0, budget.amountCents);
+      }
+    }
+
+    return BudgetWithCategory(
+      budget: budget,
+      category: category,
+      spentCents: spent,
+      rolloverCents: rollover,
+    );
   }
 
   // --- Goals ---
@@ -891,42 +1343,50 @@ class AppDatabase extends _$AppDatabase {
   Future<int> updatePerson(int id, PeopleCompanion companion) =>
       (update(people)..where((p) => p.id.equals(id))).write(companion);
 
+  Future<Map<int, int>> _getPaidAmountsByLoan() async {
+    final rows = await customSelect(
+      'SELECT loan_id, COALESCE(SUM(amount_cents), 0) AS paid FROM loan_payments GROUP BY loan_id',
+      readsFrom: {loanPayments},
+    ).get();
+    return {
+      for (final r in rows) r.read<int>('loan_id'): r.read<int>('paid'),
+    };
+  }
+
   /// Watches all loans (optionally filtered by settled status) joined with Person + Account + paid amount
   Stream<List<LoanWithDetails>> watchLoansWithDetails({bool? settled}) {
-    final query = select(loans).join([
-      innerJoin(people, people.id.equalsExp(loans.personId)),
-      innerJoin(accounts, accounts.id.equalsExp(loans.accountId)),
-    ]);
+    return customSelect(
+      'SELECT 1',
+      readsFrom: {loans, people, accounts, loanPayments},
+    ).watch().asyncMap((_) async {
+      final query = select(loans).join([
+        innerJoin(people, people.id.equalsExp(loans.personId)),
+        innerJoin(accounts, accounts.id.equalsExp(loans.accountId)),
+      ]);
 
-    if (settled != null) {
-      query.where(loans.isSettled.equals(settled));
-    }
-
-    query.orderBy([OrderingTerm.desc(loans.createdAt)]);
-
-    return query.watch().asyncMap((rows) async {
-      final List<LoanWithDetails> result = [];
-      for (final row in rows) {
-        final loan = row.readTable(loans);
-        final person = row.readTable(people);
-        final account = row.readTable(accounts);
-
-        // Sum paid amount for this loan
-        final paidRow = await customSelect(
-          'SELECT COALESCE(SUM(amount_cents), 0) AS paid FROM loan_payments WHERE loan_id = ?',
-          variables: [Variable.withInt(loan.id)],
-          readsFrom: {loanPayments},
-        ).getSingle();
-        final paid = paidRow.read<int>('paid');
-
-        result.add(LoanWithDetails(
-          loan: loan,
-          person: person,
-          account: account,
-          paidAmountCents: paid,
-        ));
+      if (settled != null) {
+        query.where(loans.isSettled.equals(settled));
       }
-      return result;
+
+      query.orderBy([OrderingTerm.desc(loans.createdAt)]);
+
+      final results = await Future.wait([
+        query.get(),
+        _getPaidAmountsByLoan(),
+      ]);
+
+      final rows = results[0] as List<TypedResult>;
+      final paidMap = results[1] as Map<int, int>;
+
+      return rows.map((row) {
+        final loan = row.readTable(loans);
+        return LoanWithDetails(
+          loan: loan,
+          person: row.readTable(people),
+          account: row.readTable(accounts),
+          paidAmountCents: paidMap[loan.id] ?? 0,
+        );
+      }).toList();
     });
   }
 
@@ -967,71 +1427,97 @@ class AppDatabase extends _$AppDatabase {
         .watch();
   }
 
-  /// Insert a new loan and optionally create a corresponding transaction
-  Future<int> insertLoan(LoansCompanion loan, {bool createTransaction = true}) async {
-    final loanId = await into(loans).insert(loan);
+  /// Insert a new loan and optionally create a corresponding transaction atomically
+  Future<int> insertLoan(LoansCompanion loan, {bool createTransaction = true}) {
+    return transaction(() async {
+      final loanId = await into(loans).insert(loan);
 
-    if (createTransaction) {
-      final loanType = loan.type.value;
-      final txType = loanType == 'lent' ? 'expense' : 'income';
+      if (createTransaction) {
+        final loanType = loan.type.value;
+        final txType = loanType == 'lent' ? 'expense' : 'income';
 
-      await into(transactions).insert(
-        TransactionsCompanion.insert(
-          accountId: loan.accountId.value,
-          amountCents: loan.amountCents.value,
-          type: txType,
-          note: Value('Loan: ${loanType == 'lent' ? 'Money Given' : 'Money Received'}'),
-          date: loan.createdAt.value,
-        ),
-      );
-    }
+        await into(transactions).insert(
+          TransactionsCompanion.insert(
+            accountId: loan.accountId.value,
+            amountCents: loan.amountCents.value,
+            type: txType,
+            note: Value('Loan: ${loanType == 'lent' ? 'Money Given' : 'Money Received'}'),
+            date: loan.createdAt.value,
+          ),
+        );
+      }
 
-    return loanId;
+      return loanId;
+    });
   }
 
-  /// Record a loan payment and create a corresponding transaction
-  Future<int> insertLoanPayment(LoanPaymentsCompanion payment, {bool createTransaction = true}) async {
-    final paymentId = await into(loanPayments).insert(payment);
+  /// Record a loan payment and create a corresponding transaction atomically
+  Future<int> insertLoanPayment(LoanPaymentsCompanion payment, {bool createTransaction = true}) {
+    return transaction(() async {
+      final paymentId = await into(loanPayments).insert(payment);
 
-    // Get the loan to determine transaction type
-    final loan = await (select(loans)..where((l) => l.id.equals(payment.loanId.value))).getSingle();
+      // Get the loan to determine transaction type
+      final loan = await (select(loans)..where((l) => l.id.equals(payment.loanId.value))).getSingle();
 
-    if (createTransaction) {
-      // Create corresponding transaction (reverse of original: lent -> income when returned, borrowed -> expense when returning)
-      final txType = loan.type == 'lent' ? 'income' : 'expense';
-      final defaultNote = 'Loan repayment: ${loan.type == 'lent' ? 'Money Returned' : 'Debt Repaid'}';
-      final txNote = payment.note.present && payment.note.value != null && payment.note.value!.isNotEmpty
-          ? payment.note.value!
-          : defaultNote;
-      await into(transactions).insert(
-        TransactionsCompanion.insert(
-          accountId: payment.accountId.value,
-          amountCents: payment.amountCents.value,
-          type: txType,
-          note: Value(txNote),
-          date: payment.paidAt.value,
-        ),
-      );
-    }
+      if (createTransaction) {
+        // Create corresponding transaction (reverse of original: lent -> income when returned, borrowed -> expense when returning)
+        final txType = loan.type == 'lent' ? 'income' : 'expense';
+        final defaultNote = 'Loan repayment: ${loan.type == 'lent' ? 'Money Returned' : 'Debt Repaid'}';
+        final txNote = payment.note.present && payment.note.value != null && payment.note.value!.isNotEmpty
+            ? payment.note.value!
+            : defaultNote;
+        await into(transactions).insert(
+          TransactionsCompanion.insert(
+            accountId: payment.accountId.value,
+            amountCents: payment.amountCents.value,
+            type: txType,
+            note: Value(txNote),
+            date: payment.paidAt.value,
+          ),
+        );
+      }
 
-    // Check if fully paid -> auto-settle
-    final paidRow = await customSelect(
-      'SELECT COALESCE(SUM(amount_cents), 0) AS paid FROM loan_payments WHERE loan_id = ?',
-      variables: [Variable.withInt(loan.id)],
-      readsFrom: {loanPayments},
-    ).getSingle();
-    final totalPaid = paidRow.read<int>('paid');
+      // Check if fully paid -> auto-settle
+      final paidRow = await customSelect(
+        'SELECT COALESCE(SUM(amount_cents), 0) AS paid FROM loan_payments WHERE loan_id = ?',
+        variables: [Variable.withInt(loan.id)],
+        readsFrom: {loanPayments},
+      ).getSingle();
+      final totalPaid = paidRow.read<int>('paid');
 
-    if (totalPaid >= loan.amountCents) {
-      await (update(loans)..where((l) => l.id.equals(loan.id))).write(
-        LoansCompanion(
-          isSettled: const Value(true),
-          settledAt: Value(DateTime.now()),
-        ),
-      );
-    }
+      if (totalPaid >= loan.amountCents) {
+        await (update(loans)..where((l) => l.id.equals(loan.id))).write(
+          LoansCompanion(
+            isSettled: const Value(true),
+            settledAt: Value(DateTime.now()),
+          ),
+        );
+      }
 
-    return paymentId;
+      return paymentId;
+    });
+  }
+
+  /// Atomically records an expense paid by a friend and settles/reduces their loan to you
+  Future<void> insertDuesDeductedExpense({
+    required TransactionsCompanion expenseTx,
+    required LoanPaymentsCompanion loanPayment,
+  }) {
+    return transaction(() async {
+      await into(transactions).insert(expenseTx);
+      await insertLoanPayment(loanPayment, createTransaction: true);
+    });
+  }
+
+  /// Atomically records an expense you paid on a friend's behalf and reduces your borrowed debt to them
+  Future<void> insertDebtRepaymentExpense({
+    required TransactionsCompanion expenseTx,
+    required LoanPaymentsCompanion loanPayment,
+  }) {
+    return transaction(() async {
+      await into(transactions).insert(expenseTx);
+      await insertLoanPayment(loanPayment, createTransaction: false);
+    });
   }
 
   /// Manually settle a loan (e.g. forgiveness)
@@ -1054,15 +1540,23 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
-  /// Delete a loan and all its payments
-  Future<void> deleteLoan(int loanId) async {
-    await (delete(loanPayments)..where((p) => p.loanId.equals(loanId))).go();
-    await (delete(loans)..where((l) => l.id.equals(loanId))).go();
+  /// Delete a loan and all its payments atomically
+  Future<void> deleteLoan(int loanId) {
+    return transaction(() async {
+      await (delete(loanPayments)..where((p) => p.loanId.equals(loanId))).go();
+      await (delete(loans)..where((l) => l.id.equals(loanId))).go();
+    });
   }
 
-  /// Get aggregated loan summary for dashboard
+  /// Get aggregated loan summary for dashboard (single-pass paid map, no N+1)
   Future<LoanSummary> getLoanSummary() async {
-    final activeLoans = await (select(loans)..where((l) => l.isSettled.equals(false))).get();
+    final results = await Future.wait([
+      (select(loans)..where((l) => l.isSettled.equals(false))).get(),
+      _getPaidAmountsByLoan(),
+    ]);
+
+    final activeLoans = results[0] as List<Loan>;
+    final paidMap = results[1] as Map<int, int>;
 
     int totalLent = 0, totalBorrowed = 0;
     int lentCount = 0, borrowedCount = 0;
@@ -1070,13 +1564,7 @@ class AppDatabase extends _$AppDatabase {
     final now = DateTime.now();
 
     for (final loan in activeLoans) {
-      // Get paid amount
-      final paidRow = await customSelect(
-        'SELECT COALESCE(SUM(amount_cents), 0) AS paid FROM loan_payments WHERE loan_id = ?',
-        variables: [Variable.withInt(loan.id)],
-        readsFrom: {loanPayments},
-      ).getSingle();
-      final paid = paidRow.read<int>('paid');
+      final paid = paidMap[loan.id] ?? 0;
       final remaining = loan.amountCents - paid;
 
       if (loan.type == 'lent') {
@@ -1101,23 +1589,32 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
-  /// Watch loan summary reactively
+  /// Watch loan summary reactively across both loans and loan_payments
   Stream<LoanSummary> watchLoanSummary() {
-    // Watch both loans and payments tables for changes
-    return (select(loans)).watch().asyncMap((_) => getLoanSummary());
+    return customSelect(
+      'SELECT 1',
+      readsFrom: {loans, loanPayments},
+    ).watch().asyncMap((_) => getLoanSummary());
   }
 
-  /// Get loans with due dates needing reminders
+  /// Get loans with due dates needing reminders (no N+1)
   Future<List<LoanWithDetails>> getLoansNeedingReminder() async {
     final now = DateTime.now();
-    final activeLoans = await (select(loans).join([
+    final query = select(loans).join([
       innerJoin(people, people.id.equalsExp(loans.personId)),
       innerJoin(accounts, accounts.id.equalsExp(loans.accountId)),
     ])
-          ..where(loans.isSettled.equals(false) &
-              loans.dueDate.isNotNull() &
-              loans.reminderOption.equals('none').not()))
-        .get();
+      ..where(loans.isSettled.equals(false) &
+          loans.dueDate.isNotNull() &
+          loans.reminderOption.equals('none').not());
+
+    final results = await Future.wait([
+      query.get(),
+      _getPaidAmountsByLoan(),
+    ]);
+
+    final activeLoans = results[0] as List<TypedResult>;
+    final paidMap = results[1] as Map<int, int>;
 
     final List<LoanWithDetails> result = [];
     for (final row in activeLoans) {
@@ -1127,17 +1624,11 @@ class AppDatabase extends _$AppDatabase {
       final reminderDate = dueDate.subtract(reminderOffset);
 
       if (now.isAfter(reminderDate) || now.isAtSameMomentAs(reminderDate)) {
-        final paidRow = await customSelect(
-          'SELECT COALESCE(SUM(amount_cents), 0) AS paid FROM loan_payments WHERE loan_id = ?',
-          variables: [Variable.withInt(loan.id)],
-          readsFrom: {loanPayments},
-        ).getSingle();
-
         result.add(LoanWithDetails(
           loan: loan,
           person: row.readTable(people),
           account: row.readTable(accounts),
-          paidAmountCents: paidRow.read<int>('paid'),
+          paidAmountCents: paidMap[loan.id] ?? 0,
         ));
       }
     }

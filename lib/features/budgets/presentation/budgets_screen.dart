@@ -2,6 +2,7 @@ import 'package:drift/drift.dart' as drift;
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/default_categories.dart';
@@ -27,6 +28,7 @@ class BudgetsScreen extends ConsumerWidget {
     int? selectedCatId = existing?.category.id;
     String selectedPeriod = existing?.budget.period ?? 'monthly';
     bool rollover = existing?.budget.rolloverEnabled ?? false;
+    final categoriesFuture = db.getCategories(type: 'expense');
 
     showDialog(
       context: context,
@@ -41,7 +43,7 @@ class BudgetsScreen extends ConsumerWidget {
                 children: [
                   // Category Dropdown
                   FutureBuilder<List<Category>>(
-                    future: db.getCategories(type: 'expense'),
+                    future: categoriesFuture,
                     builder: (context, snapshot) {
                       final rawCategories = snapshot.data ?? [];
                       final seenIds = <int>{};
@@ -162,7 +164,7 @@ class BudgetsScreen extends ConsumerWidget {
           );
         },
       ),
-    );
+    ).whenComplete(amountController.dispose);
   }
 
   @override
@@ -174,6 +176,17 @@ class BudgetsScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
+        leading: IconButton(
+          icon: const Icon(Icons.chevron_left_rounded, size: 22),
+          tooltip: 'Back',
+          onPressed: () {
+            if (context.canPop()) {
+              context.pop();
+            } else {
+              context.go('/');
+            }
+          },
+        ),
         title: const Text('Budgets', style: TextStyle(fontWeight: FontWeight.bold)),
         actions: [
           IconButton(
@@ -270,9 +283,10 @@ class BudgetsScreen extends ConsumerWidget {
                 final totalRemaining = totalBudgeted - totalSpent;
                 final totalProgress = totalBudgeted > 0 ? (totalSpent / totalBudgeted).clamp(0.0, 1.0) : 0.0;
 
-                // Check budget_under_month_1 milestone if past month was under budget
+                // Check budget_under_month_1 milestone if past month had spending and stayed under budget
                 if (selectedMonth.isBefore(DateTime(DateTime.now().year, DateTime.now().month, 1)) &&
                     budgets.isNotEmpty &&
+                    totalSpent > 0 &&
                     totalSpent <= totalBudgeted) {
                   WidgetsBinding.instance.addPostFrameCallback((_) {
                     ref.read(milestoneProvider.notifier).triggerMilestone('budget_under_month_1');

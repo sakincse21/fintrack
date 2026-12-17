@@ -1,6 +1,18 @@
 import 'package:intl/intl.dart';
 
 class CurrencyFormatter {
+  static final Map<String, NumberFormat> _formatCache = {};
+
+  static NumberFormat _getFormatter(String symbol, bool showDecimals) {
+    final key = '$symbol|$showDecimals';
+    return _formatCache.putIfAbsent(
+      key,
+      () => showDecimals
+          ? NumberFormat.currency(symbol: symbol, decimalDigits: 2)
+          : NumberFormat.currency(symbol: symbol, decimalDigits: 0),
+    );
+  }
+
   /// Converts integer cents to formatted currency string
   /// Example: 125000 cents -> "$1,250.00"
   static String formatCents(
@@ -13,11 +25,7 @@ class CurrencyFormatter {
     final isNegative = amount < 0;
     final absAmount = amount.abs();
 
-    final NumberFormat format = showDecimals
-        ? NumberFormat.currency(symbol: symbol, decimalDigits: 2)
-        : NumberFormat.currency(symbol: symbol, decimalDigits: 0);
-
-    final formatted = format.format(absAmount);
+    final formatted = _getFormatter(symbol, showDecimals).format(absAmount);
 
     if (showSign) {
       if (isNegative) {
@@ -50,10 +58,13 @@ class CurrencyFormatter {
     return isNegative ? '-$result' : result;
   }
 
-  /// Parse user input string (e.g., "12.50", "200", "1,250.00") into integer cents
-  static int? parseAmountToCents(String input) {
-    if (input.trim().isEmpty) return null;
-    final sanitized = input
+  /// Parse user input string (e.g., "12.50", "200", "1,250.00") into integer cents.
+  /// When [allowNegative] is true, leading '-' preserves a negative balance.
+  static int? parseAmountToCents(String input, {bool allowNegative = false}) {
+    final trimmed = input.trim();
+    if (trimmed.isEmpty) return null;
+    final isNegative = allowNegative && trimmed.startsWith('-');
+    final sanitized = trimmed
         .replaceAll(RegExp(r'[^0-9.]'), '')
         .trim();
     if (sanitized.isEmpty) return null;
@@ -61,7 +72,8 @@ class CurrencyFormatter {
     final doubleVal = double.tryParse(sanitized);
     if (doubleVal == null) return null;
 
-    return (doubleVal * 100).round();
+    final cents = (doubleVal * 100).round();
+    return isNegative ? -cents : cents;
   }
 }
 
